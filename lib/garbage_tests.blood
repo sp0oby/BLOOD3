@@ -49,7 +49,7 @@ fn text_of(mut d: Dice) -> str { let v = parsed(odd(mut d)); v.as_str() ?? "é."
 fn good_answer(c: Call) -> str {
     match c.method {
         "eth_getLogs" => "[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0x${std.enc.hex_str(std.crypto.keccak256(std.bytes.of_str("Ping(uint256)")))}\"],\"data\":\"0x\",\"blockNumber\":\"0x5\",\"transactionHash\":\"0xaa\"}]",
-        "eth_getTransactionReceipt" => "{\"status\":\"0x1\",\"blockNumber\":\"0x5\",\"logs\":[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0xaa\"],\"data\":\"0x\"}]}",
+        "eth_getTransactionReceipt" => "{\"status\":\"0x1\",\"contractAddress\":\"${ZERO_ADDRESS.lower()}\",\"blockNumber\":\"0x5\",\"logs\":[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0xaa\"],\"data\":\"0x\"}]}",
         "eth_getBlockByNumber" => "{\"baseFeePerGas\":\"0x7\",\"number\":\"0x9\"}",
         "eth_feeHistory" => "{\"baseFeePerGas\":[\"0x7\",\"0x8\"],\"reward\":[[\"0x1\"]]}",
         "eth_requestAccounts" | "eth_accounts" => "[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]",

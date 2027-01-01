@@ -109,3 +109,9 @@ test "broken answers are refused, never misread" {
         let _ = answer(bent)
     }
 }
+
+test "a new contract is its code, then what the constructor takes" {
+    let w = deploy([0x60, 0x80], order(), [7, 8], bob())
+    assert w.creates && hex_of(w.data) == "0x6080${DEPLOY_ARGS[2..DEPLOY_ARGS.len()]}"
+    assert deploy([], order(), [], bob()).data is .None
+}

@@ -51,6 +51,13 @@ fn Order.from_value(v: blood3.Value) -> Order fails { blood3.BadData } {
     Order { maker, path, memo, tag }
 }
 
+/// `constructor((address,(int128,uint64)[],string,bytes4),uint64[],address)`
+///
+/// A new contract. `code` is its bytecode, from `forge inspect NAME bytecode`.
+pub fn deploy(code: Vec<u8>, first: Order, nums: Vec<u64>, to: blood3.Address) -> blood3.Write {
+    blood3.create(code, [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }, .List { of: [.Uint { bits: 64 }] }, .Address], [Order.into_value(first), blood3.Value.Many { v: nums.map({ x0 => blood3.of_u64(x0) }) }, blood3.Value.Address { v: to }])
+}
+
 /// `echo((address,(int128,uint64)[],string,bytes4)) pure returns ((address,(int128,uint64)[],string,bytes4))`
 pub fn Contract.echo(c: Contract, o: Order) -> blood3.Read<Order> {
     blood3.Read { to: c.at, data: blood3.call_data("echo((address,(int128,uint64)[],string,bytes4))", [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }], [Order.into_value(o)]), answer: answer_echo }
@@ -138,6 +145,38 @@ fn take_grid(data: Vec<u8>) -> Vec<Vec<uint.U256>> fails { blood3.BadData } {
 
 fn answer_grid(move data: Vec<u8>) -> Option<Vec<Vec<uint.U256>>> {
     let out: Option<Vec<Vec<uint.U256>>> = try take_grid(data)
+    out
+}
+
+/// `keeper() view returns (address)`
+pub fn Contract.keeper(c: Contract) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("keeper()", [], []), answer: answer_keeper }
+}
+
+fn take_keeper(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_keeper(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_keeper(data)
+    out
+}
+
+/// `motto() view returns (string)`
+pub fn Contract.motto(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("motto()", [], []), answer: answer_motto }
+}
+
+fn take_motto(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_motto(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_motto(data)
     out
 }
 

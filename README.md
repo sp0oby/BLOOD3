@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.5.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -51,7 +51,7 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 
 To launch an NFT collection you only need the first two: BloodMint carries its own copy of this library.
 
-You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+You also need an IPFS service for the art, a browser wallet, and any static web host.
 
 ## Quick start
 
@@ -224,6 +224,21 @@ Tell people to scan that code with the scanner inside their wallet app. A phone'
 
 After that, everything works as it does with a browser wallet. When something needs confirming, `link.phone_app()` gives you a link to the wallet's app. The connection survives a refresh, and its keys stay in the visitor's browser. Pages that don't use WalletConnect don't carry its code.
 
+## Deploying a contract
+
+If the ABI has a constructor, the typed contract gets a `deploy` function. Put the compiled code next to your page as an asset and send it like anything else:
+
+```blood
+if link.file("Shop.bin") is .Some(code) {
+    link.send(shop.deploy(blood3.unhex(code.trim()) ?? [], "My shop", owner))
+}
+
+// Once it's done:
+if link.created() is .Some(c) { html"<p>It's at ${"${c.at}"}, from block ${c.block}.</p>" }
+```
+
+`forge inspect Shop bytecode > Shop.bin` makes that file. [BloodMint's owner page](https://github.com/sp0oby/BLOODMINT/tree/main/owner) works this way.
+
 ## Names, fees and other chains
 
 ```blood
@@ -335,6 +350,11 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
 
 ## Changelog
+
+**0.5.0**
+
+- Pages can deploy contracts: a generated `deploy` function, and `Link.created` for the new address and block.
+- `Site.out` and `kit.Folder` build and serve a site from another folder, so a project can have two.
 
 **0.4.1**
 

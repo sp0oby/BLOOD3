@@ -10,6 +10,9 @@ contract Zoo {
     error Nope();
     error Words(string why, Point at);
     mapping(uint256 => uint256) public paid;
+    string public motto;
+    address public keeper;
+    constructor(Order memory first, uint64[] memory nums, address to) { motto = first.memo; keeper = to; paid[0] = nums.length; }
     function echo(Order calldata o) external pure returns (Order memory) { return o; }
     function echoMany(Order[] calldata o, uint8[3] calldata tiny) external pure returns (Order[] memory orders, uint8[3] memory small) { return (o, tiny); }
     function numbers(int256 a, int8 b, uint128 c, bool d, bytes32 e, bytes calldata f) external pure returns (int256, int8, uint128, bool, bytes32, bytes memory) { return (a, b, c, d, e, f); }

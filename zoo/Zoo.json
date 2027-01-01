@@ -1,5 +1,60 @@
 [
  {
+  "type": "constructor",
+  "inputs": [
+   {
+    "name": "first",
+    "type": "tuple",
+    "internalType": "struct Zoo.Order",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   },
+   {
+    "name": "nums",
+    "type": "uint64[]",
+    "internalType": "uint64[]"
+   },
+   {
+    "name": "to",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
   "type": "function",
   "name": "echo",
   "inputs": [
@@ -214,6 +269,32 @@
    }
   ],
   "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "keeper",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "motto",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "string",
+    "internalType": "string"
+   }
+  ],
+  "stateMutability": "view"
  },
  {
   "type": "function",

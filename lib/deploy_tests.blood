@@ -1,0 +1,32 @@
+namespace blood3
+
+fn back(mut l: Link, body: str) {
+    let id = l.calls[0].id
+    l.calls = []
+    let v: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":$id,\"result\":$body}]}")
+    if v is .Some(m) { let _ = take(mut l, m) }
+}
+
+test "putting a contract on the chain" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.chosen = "w"
+    l.who = .Some(ZERO_ADDRESS)
+    l.on_chain = .Some(1)
+    l.send(create([1, 2], [.Uint { bits: 8 }], [of_u64(3)]))
+    // A transaction that makes a contract has nobody to go to.
+    assert l.calls[0].method == "eth_call" && !l.calls[0].params.contains("\"to\"")
+    back(mut l, "\"0x6080\"")
+    assert l.calls[0].method == "eth_sendTransaction" && !l.calls[0].params.contains("\"to\"") && l.calls[0].params.contains("\"data\":\"0x0102")
+    back(mut l, "\"0x${std.enc.hex_str(std.crypto.sha256([1]))}\"")
+    assert l.now is .Sent { .. }
+    tick(mut l)
+    assert l.created() is .None
+    let made = Address.parse("0x0ce60f6c8546809aa88d765ce21328f4c4aa9a43") ?? ZERO_ADDRESS
+    back(mut l, answer_created(made, 77))
+    assert l.now is .Done { .. } && l.created() == .Some(Created { at: made, block: 77 })
+    // The next transaction starts clean.
+    l.clear()
+    l.send(transfer(ZERO_ADDRESS, uint.U256.ZERO))
+    assert l.created() is .None && l.calls.len() > 0
+    for c in l.calls { if c.method == "eth_call" { assert c.params.contains("\"to\"") } }
+}

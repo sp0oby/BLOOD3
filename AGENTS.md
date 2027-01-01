@@ -21,6 +21,7 @@ Blood3 lets a Blood program read and write contracts from a web page, through th
 | --- | --- |
 | Read | `link.get`, `link.balance`, `link.past` |
 | Write | `link.send(contract.function(...))`, with `.paying(wei)` if it's payable |
+| Deploy | `link.send(contract_file.deploy(code, ...))`, then `link.created` |
 | Sign | `link.sign`, `link.sign_in`, `link.sign_typed` |
 | Connect | `link.wallets`, `link.connect`, `link.on_right_chain`, `link.switch_chain` |
 | Phones | `Page.walletconnect`, `link.pairing`, `link.phone_app` |
