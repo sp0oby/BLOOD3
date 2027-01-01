@@ -39,7 +39,13 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 
 ## Quick start
 
-1. Install Blood `0.0.30`, plus Clang and `wasm-ld` (part of LLVM's `lld`):
+1. Install Clang and `wasm-ld`, then Blood `0.0.30`:
+
+   | You're on | First |
+   | --- | --- |
+   | Ubuntu 24.04 or newer | `sudo apt install clang lld` |
+   | Mac with Apple silicon, macOS 15 or newer | `xcode-select --install`, then `brew install lld` |
+   | Windows | Blood's own Windows version is experimental. Install Ubuntu with `wsl --install`, then follow the Ubuntu line inside it |
 
    ```sh
    curl -fsSL https://blood-lang.org/install.sh | sh
@@ -75,7 +81,7 @@ and check your work with `blood check` and `blood test`.
 <details>
 <summary><b>Use it from another repo</b></summary>
 
-Put this in your `package.blood` and run `blood pkg lock`. To use your fork instead, change the address and the commit:
+Put this in your `package.blood`, along with the `entry` and `ffi` lines from [`examples/tip/package.blood`](examples/tip/package.blood), and run `blood pkg lock`. To use your fork instead, change the address and the commit:
 
 ```blood
 deps: [
