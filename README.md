@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.3.3`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -31,7 +31,8 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **Reads that look after themselves.** Ask for a value where you show it. Blood3 batches the questions, remembers the answers and refreshes them.
 - **A rehearsal before every transaction.** It runs against the chain first. If it would fail, the wallet never opens and you get the contract's own error.
 - **Signing.** Messages, Sign in with Ethereum, and typed data such as gasless token approvals.
-- **NFTs.** Turn a `tokenURI` into a name, a picture and traits, from IPFS, the web or fully on chain.
+- **NFTs.** Turn a `tokenURI` into a name, a picture, traits and video, from IPFS, the web or fully on chain. ERC-721 and ERC-1155.
+- **Backup RPCs.** When one stops answering, everything moves to the next, even halfway through a transaction.
 - **Past events.** Search a contract's history and keep up with new blocks, whatever range your RPC allows.
 - **Any browser wallet.** It finds wallets through EIP-6963 and can switch or add the network.
 - **Wallets on a phone.** WalletConnect, written in Blood down to the encryption and the QR code.
@@ -270,7 +271,7 @@ if link.get(nft.token_uri(id)) is .Some(uri) && link.piece(uri, "https://ipfs.io
 }
 ```
 
-`piece.traits` is a list of `kind` and `value`. The page may only load from places you name, so add the gateway to your site: `allow: ["https://ipfs.io"]`. Public gateways can be slow or turn visitors away, so `link.piece_from(uri, [...])` takes a list and moves on when one fails.
+`piece.traits` is a list of `kind` and `value`. `piece.show()` plays a video or sound instead of showing its still picture, and `piece.media()` says which kind it is. For ERC-1155, `link.piece_of(uri, id, gateways)` puts the token's number where the address says `{id}`. The page may only load from places you name, so add the gateway to your site: `allow: ["https://ipfs.io"]`. Public gateways can be slow or turn visitors away, so `link.piece_from(uri, [...])` takes a list and moves on when one fails.
 
 Metadata and wallet logos come from strangers. Blood3 shows both as inert pictures, and `wallet.logo()` is `None` when a wallet doesn't send a usable one.
 
@@ -279,7 +280,11 @@ Metadata and wallet logos come from strangers. Blood3 shows both as inert pictur
 ```blood
 blood3.ethereum("https://your-rpc.example")
 blood3.Chain { id: 8453, name: "Base", rpc: "https://your-rpc.example", explorer: "https://basescan.org", symbol: "ETH" }
+
+blood3.ethereum("https://your-rpc.example").backed_by(["https://another.example", "https://a-third.example"])
 ```
+
+Blood3 uses the first RPC until it stops answering, answers with something that isn't JSON-RPC, or says to slow down. Then it asks the next one the same question and stays there. A contract refusing something isn't an outage, so that doesn't switch.
 
 ### Testing a page
 
@@ -312,7 +317,7 @@ Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `
 - **One open transaction** at a time. If someone speeds one up or cancels it in their wallet, the page says it was replaced but doesn't follow the new one.
 - **WalletConnect** is tested against an older release of their wallet library and a stand-in for their relay. Try it with real phones before you launch. Wallets may say they can't verify your site, because Blood3 doesn't use WalletConnect's Verify service.
 - **ENS names** have to be plain letters, digits, `-` and `_`. Names with other characters, or records kept off chain, show as the address.
-- **The page trusts your RPC** for what it shows. Its address is visible to visitors, so restrict the key to your domain.
+- **The page trusts your RPCs** for what it shows. Its address is visible to visitors, so restrict the key to your domain.
 - **Size.** The tip jar is about 200 KB of WebAssembly, 85 KB compressed.
 
 ## Credits
@@ -328,6 +333,12 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
 
 ## Changelog
+
+**0.4.0**
+
+- Backup RPCs with `Chain.backed_by`.
+- ERC-1155 art with `Link.piece_of` and `fill_id`.
+- Video and sound with `Piece.show`, and `Piece.media` for what kind a piece is.
 
 **0.3.3**
 

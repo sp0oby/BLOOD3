@@ -1,0 +1,67 @@
+namespace blood3
+
+fn reply_with(mut l: Link, c: Call, body: str) {
+    let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},$body}]}")
+    if m is .Some(v) { let _ = take(mut l, v) }
+}
+
+/// Draw once, and answer everything that goes out until it's quiet. `down` RPCs don't answer.
+fn spin(mut l: Link, who: Address, down: Vec<str>, say: str) -> Vec<str> {
+    let went: Vec<str> = []
+    l.round += 1
+    let _ = l.balance(who)
+    let _ = l.block()
+    settle(mut l)
+    while !l.calls.is_empty() {
+        let calls = l.calls.clone()
+        // As the browser sees it: everything from one draw goes to the same place.
+        let to: Vec<str> = []
+        for c in calls { to.push(live_rpc(l, c.rpc)) }
+        l.calls = []
+        for i in 0..calls.len() {
+            went.push(to[i].clone())
+            let dead = false
+            for d in down { if d == to[i] { dead = true } }
+            reply_with(mut l, calls[i], if dead { say.clone() } else { "\"result\":\"0x5\"" })
+        }
+    }
+    went
+}
+
+fn three() -> Chain { Chain { id: 1, name: "T", rpc: "https://a.test" }.backed_by(["https://b.test", "https://c.test"]) }
+const GONE: str = "\"error\":{\"code\":0,\"message\":\"Failed to fetch\",\"data\":\"\"}"
+
+test "a dead RPC is replaced, once for everyone" {
+    let l = Link.new(three())
+    let went = spin(mut l, ZERO_ADDRESS, ["https://a.test"], GONE)
+    assert went == ["https://a.test", "https://a.test", "https://b.test", "https://b.test"]
+    assert l.reads() == .Ready && l.balance(ZERO_ADDRESS) == .Some(uint.U256.from_u64(5))
+    // It stays with the one that works, and comes back round if that dies too.
+    refresh(mut l)
+    assert spin(mut l, ZERO_ADDRESS, [], GONE) == ["https://b.test", "https://b.test"]
+    refresh(mut l)
+    let again = spin(mut l, ZERO_ADDRESS, ["https://b.test", "https://c.test"], GONE)
+    assert again[again.len() - 1] == "https://a.test" && l.reads() == .Ready
+}
+
+test "when every RPC is down it says so, and doesn't loop" {
+    let l = Link.new(three())
+    let went = spin(mut l, ZERO_ADDRESS, three().rpcs(), GONE)
+    assert went.len() == 6 && l.reads() == .Unreachable
+}
+
+test "being told to slow down moves on, and a contract saying no doesn't" {
+    let l = Link.new(three())
+    let went = spin(mut l, ZERO_ADDRESS, ["https://a.test"], "\"error\":{\"code\":-32005,\"message\":\"limit exceeded\"}")
+    assert went[went.len() - 1] == "https://b.test"
+    let k = Link.new(three())
+    let refused = spin(mut k, ZERO_ADDRESS, three().rpcs(), "\"error\":{\"code\":3,\"message\":\"execution reverted\",\"data\":\"0x08c379a0\"}")
+    assert refused == ["https://a.test", "https://a.test"]
+    let plain = Link.new(three())
+    assert spin(mut plain, ZERO_ADDRESS, three().rpcs(), "\"error\":{\"code\":0,\"message\":\"execution reverted\"}") == ["https://a.test", "https://a.test"]
+}
+
+test "one RPC and no backups behaves as before" {
+    let l = Link.new(Chain { id: 1, name: "T", rpc: "https://a.test" })
+    assert spin(mut l, ZERO_ADDRESS, ["https://a.test"], GONE).len() == 2 && l.reads() == .Unreachable
+}

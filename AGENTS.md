@@ -24,7 +24,8 @@ Blood3 lets a Blood program read and write contracts from a web page, through th
 | Sign | `link.sign`, `link.sign_in`, `link.sign_typed` |
 | Connect | `link.wallets`, `link.connect`, `link.on_right_chain`, `link.switch_chain` |
 | Phones | `Page.walletconnect`, `link.pairing`, `link.phone_app` |
-| NFT art | `link.piece_from` |
+| NFT art | `link.piece_from`, or `link.piece_of` for ERC-1155. `piece.show()` plays video |
+| Stay up | `Chain.backed_by` with a second RPC |
 
 ## Rules
 

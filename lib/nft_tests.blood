@@ -50,3 +50,27 @@ test "a gateway that turns visitors away is skipped" {
     for _ in 0..9u64 { l.round += 1; let _ = l.piece_from("ipfs://cid/1.json", ["https://blocked.test", "https://odd.test", "https://good.test"]); tick(mut l); settle(mut l) }
     for c in l.calls { assert c.via != "file" }
 }
+
+test "ERC-1155 addresses get the token's number" {
+    let id = uint.U256.from_u64(314592)
+    // The example from the standard itself.
+    assert fill_id("https://token-cdn-domain/{id}.json", id) == "https://token-cdn-domain/000000000000000000000000000000000000000000000000000000000004cce0.json"
+    assert fill_id("ipfs://cid/7.json", id) == "ipfs://cid/7.json"
+}
+
+fn of(file: str) -> Media { (read_piece("{\"image\":\"ipfs://a/1.png\",\"animation_url\":\"$file\"}", "https://g.test") ?? Piece { name: "", image: "", traits: [] }).media() }
+
+test "video, sound and models" {
+    assert of("ipfs://a/1.MP4") == .Video && of("https://x.test/1.webm?x=1") == .Video
+    assert of("ipfs://a/1.mp3") == .Sound && of("ipfs://a/1.glb") == .Model && of("ipfs://a/page") == .Other
+    let .Some(p) = read_piece("{\"name\":\"<b>\",\"image\":\"ipfs://a/1.png\",\"animation_url\":\"ipfs://a/1.mp4\"}", "https://g.test") else { assert false; return }
+    let shown = p.show().into_str()
+    assert shown.contains("src='https://g.test/ipfs/a/1.mp4'") && shown.contains("poster='https://g.test/ipfs/a/1.png'") && !shown.contains("<b>")
+    // Nothing that could run gets in.
+    for bad in ["data:text/html,<script>", "DATA:video/mp4,x"] {
+        let .Some(q) = read_piece("{\"image\":\"ipfs://a/1.png\",\"animation_url\":\"$bad\"}", "https://g.test") else { assert false; return }
+        assert q.media() == .Still
+    }
+    let .Some(js) = read_piece("{\"image\":\"ipfs://a/1.png\",\"animation_url\":\"javascript:alert(1)//.mp4\"}", "https://g.test") else { assert false; return }
+    assert !js.show().into_str().contains("javascript")
+}
