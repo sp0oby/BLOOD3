@@ -78,8 +78,8 @@ Put this in your `package.blood` and run `blood pkg lock`. To use your fork inst
 
 ```blood
 deps: [
-    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "931a04897413be3ed2d1140d0bb6e67b844b6738", path: "lib" } },
-    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "931a04897413be3ed2d1140d0bb6e67b844b6738", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "0c1e5e90a2a8f98c1a18ff0090ea2c18a9f5d1e4", path: "lib" } },
+    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "0c1e5e90a2a8f98c1a18ff0090ea2c18a9f5d1e4", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
     Dep { name: "html", source: .Blood },
     Dep { name: "uint", source: .Blood },
 ]
