@@ -88,8 +88,8 @@ Put this in your `package.blood`, along with the `entry` and `ffi` lines from [`
 
 ```blood
 deps: [
-    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "ceac5da9a2bacf3a4dc544668882ef88b3fe7368", path: "lib" } },
-    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "ceac5da9a2bacf3a4dc544668882ef88b3fe7368", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "9fa1bf45b6c273137a3b44ec6a84f1cf1c9251f0", path: "lib" } },
+    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "9fa1bf45b6c273137a3b44ec6a84f1cf1c9251f0", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
     Dep { name: "html", source: .Blood },
     Dep { name: "uint", source: .Blood },
 ]
