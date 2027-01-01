@@ -1,0 +1,64 @@
+namespace blood3
+
+fn n(x: u64) -> uint.U256 { uint.U256.from_u64(x) }
+
+test "addresses follow EIP-55" {
+    for good in ["0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"] {
+        let .Some(a) = Address.parse(std.text.ascii_lower_str(good)) else { fail std.NotFound {} }
+        assert "$a" == good && Address.parse(good) == .Some(a)
+    }
+    assert Address.parse("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD") is .None
+    assert Address.parse("0x123") is .None && Address.parse("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beazz") is .None
+}
+
+test "amounts are exact both ways" {
+    for s in ["1.2345", "0.000000000000000001", "0", "20", "115792089237316195423570985008687907853269984665640564039457.584007913129639935"] {
+        let .Some(wei) = parse_ether(s) else { fail std.NotFound {} }
+        assert format_ether(wei) == s
+    }
+    for bad in ["", ".", "1.", "-1", "1e3", "1,5", "0x1", "1.0000000000000000001", "1.2.3"] { assert parse_ether(bad) is .None }
+    assert format_units(n(1234567), 6) == "1.234567" && grouped(n(1234567)) == "1,234,567"
+    assert quantity(n(256)) == "0x100" && quantity(n(0)) == "0x0" && parse_quantity("0x1a") == .Some(n(26)) && parse_quantity("0x") is .None
+}
+
+test "any amount survives a round trip" (seed: u64) { assert parse_ether(format_ether(n(seed))) == .Some(n(seed)) }
+
+test "signed numbers" (seed: u64) {
+    let size = (seed >> 1).to_i64()
+    assert "${Signed.from_i64(-size)}" == "${-size}" && "${Signed.from_i64(size)}" == "$size"
+}
+
+test "names from Solidity become Blood names" {
+    for p in [("maxPerWallet", "max_per_wallet"), ("tokenURI", "token_uri"), ("ERC721IncorrectOwner", "erc721_incorrect_owner"), ("from", "from_"), ("_owner", "owner"), ("DOMAIN_SEPARATOR", "domain_separator"), ("2fa", "n2fa")] { assert snake(p.0) == p.1 }
+}
+
+fn why(json: str) -> str { try { let _ = bind(json, "x", "a.json")?; "" } catch { CannotBind { why } => why } }
+
+test "an ABI that can't be used says why" {
+    assert why("nope").contains("isn't JSON") && why("{}").contains("no \"abi\"") && why("[]").contains("no functions")
+    assert why("[{\"type\":\"function\",\"name\":\"f\",\"inputs\":[{\"name\":\"x\",\"type\":\"uint7\"}]}]").contains("uint7")
+}
+
+test "allowlist root matches OpenZeppelin's checker" {
+    let text = "# three\n0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC\n\n0x70997970C51812dc3A010C7d01b50e0d17dc79C8\n0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65\n0x70997970c51812dc3a010c7d01b50e0d17dc79c8\n"
+    let .Ok(list) = Allowlist.parse(text) else { fail std.NotFound {} }
+    assert list.members.len() == 3
+    assert hex(list.root()) == "0x0be1f8baf2b1665f9d13ea9e61d26e1d0c2a52b1fdf2b14c4ac3152036187859"
+    assert list.proof(ZERO_ADDRESS) is .None && Allowlist.parse("# ok\n0x12\n") is .Err(2)
+}
+
+test "every member's proof leads to the root" (seed: u64) {
+    let text = ""
+    for i in 0..seed % 40 + 1 { text.push("0x${std.enc.hex_str(n(seed / 2 + i * 7919).to_be_bytes())[24..64]}\n") }
+    let .Ok(list) = Allowlist.parse(text) else { fail std.NotFound {} }
+    for m in list.members {
+        let .Some(proof) = list.proof(m) else { fail std.NotFound {} }
+        let at = leaf(m)
+        for p in proof {
+            let other: [u8; 32] = [0u8; 32]
+            for i in 0..32u64 { other[i] = p[i] }
+            at = pair(at, other)
+        }
+        assert at == list.root()
+    }
+}

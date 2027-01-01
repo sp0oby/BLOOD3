@@ -1,0 +1,88 @@
+/// A tip jar in one file: the page, its look, and the command that builds it.
+namespace tip
+
+/// Change these two. Any EVM chain works.
+const JAR: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+fn chain() -> blood3.Chain { blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com") }
+
+struct Jar {
+    /// What's typed in the box.
+    amount: str,
+}
+
+impl blood3.Page for Jar {
+    fn view(mut p: Jar, mut link: blood3.Link) -> html.Html {
+        let jar = blood3.Address.parse(JAR) ?? blood3.ZERO_ADDRESS
+        let coin = chain().symbol
+        let holds = if link.balance(jar) is .Some(wei) { "${blood3.format_ether(wei)} $coin" } else { "..." }
+        let amount = blood3.parse_ether(p.amount)
+        let tx = link.tx()
+        let action = match tx {
+            .Checking => html"<p>Checking</p>",
+            .Signing => html"<p>Confirm in your wallet</p>",
+            .Sent { .. } => html"<p>On its way</p>",
+            .Done { hash, .. } => html"<p>Thank you. <a href='${chain().tx_page(hash)}'>See the transaction</a></p><button data-on='again'>Tip again</button>",
+            .None => if link.account() is .None {
+                html.each(link.wallets(), { w => html"<button data-on='connect' data-value='${w.id}'>Connect ${w.name}</button>" })
+            } else if link.on_right_chain() == .Some(false) {
+                html"<button data-on='switch'>Switch to ${chain().name}</button>"
+            } else {
+                html"<button data-on='tip' ${html.flag("disabled", amount is .None)}>Send the tip</button>"
+            },
+        }
+        html"""
+<main>
+<h1>Tip jar</h1>
+<p>$JAR holds $holds.</p>
+<p><label>Amount in $coin <input data-input="amount" value="${p.amount}" inputmode="decimal"></label></p>
+$action
+<p role="status">${link.why()}</p>
+</main>
+"""
+    }
+
+    fn on(mut p: Jar, mut link: blood3.Link, event: blood3.Event) {
+        match event.name {
+            "amount" => p.amount = event.value.clone(),
+            "connect" => link.connect(event.value),
+            "switch" => link.switch_chain(),
+            "again" => link.clear(),
+            "tip" => if blood3.parse_ether(p.amount) is .Some(wei) {
+                link.send(blood3.transfer(blood3.Address.parse(JAR) ?? blood3.ZERO_ADDRESS, wei))
+            },
+            _ => {},
+        }
+    }
+}
+
+const LOOK: str = """
+body { margin: 0; background: #fff; color: #111; font: 18px/1.5 Georgia, serif; }
+main { max-width: 34em; padding: 24px; overflow-wrap: anywhere; }
+h1 { font-size: 1em; margin: 0; }
+button, input { font: inherit; min-height: 44px; padding: 0 14px; border: 1px solid; border-radius: 0; background: none; color: inherit; }
+input { width: 7em; }
+"""
+
+// How the browser reaches the page. Every Blood3 page has these three.
+@export("blood3_open")
+pub fn open() -> u64 { blood3.open(Jar { amount: "0.005" }, chain()) }
+
+@export("blood3_step")
+pub fn step(session: u64, message: [u8]) -> u32 { blood3.step<Jar>(session, message) }
+
+@export("blood3_read")
+pub fn read(session: u64, mut out: [u8]) -> u32 { blood3.read<Jar>(session, mut out) }
+
+/// Build the site into dist/ and serve it.
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood3.kit.Files } {
+        try {
+            blood3.kit.build(blood3.kit.Site {
+                entry: "tip.open", title: "Tip jar", chain: chain(), css: LOOK,
+                body: blood3.first_view(Jar { amount: "0.005" }, chain()),
+            })?
+            blood3.kit.serve()?
+            0
+        } catch { blood3.kit.Problem { msg } => { std.sys.Stdio.eprintln("tip: $msg"); 1 } }
+    }
+}

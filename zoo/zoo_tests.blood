@@ -1,0 +1,111 @@
+namespace zoo
+
+fn hex_of(d: Option<Vec<u8>>) -> str { if d is .Some(b) { blood3.hex(b) } else { "no data" } }
+fn raw(s: str) -> Vec<u8> { blood3.unhex(s) ?? [] }
+fn n(x: u64) -> uint.U256 { uint.U256.from_u64(x) }
+fn here() -> Contract { at(blood3.Address.parse(ZOO) ?? blood3.ZERO_ADDRESS) }
+fn bob() -> blood3.Address { blood3.Address.parse("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") ?? blood3.ZERO_ADDRESS }
+
+fn order() -> Order {
+    let big = blood3.Signed { raw: uint.U256.ZERO.wrapping_sub(uint.U256.from_u64(1)).shr(129) }
+    Order {
+        maker: bob(),
+        path: [Point { x: blood3.Signed.from_i64(-3), y: 4 }, Point { x: big, y: 18446744073709551615 }],
+        memo: "héllo world this is a memo longer than a word",
+        tag: [0xde, 0xad, 0xbe, 0xef],
+    }
+}
+
+fn blank() -> Order { Order { maker: blood3.ZERO_ADDRESS, path: [], memo: "", tag: [0, 0, 0, 0] } }
+
+test "structs survive the trip to a chain and back" {
+    let r = here().echo(order())
+    assert hex_of(r.data) == ECHO_CALL
+    let answer = r.answer
+    assert answer(raw(ECHO_ANSWER)) == .Some(order())
+}
+
+test "lists of structs and fixed arrays" {
+    let r = here().echo_many([order(), blank()], [1, 2, 255])
+    assert hex_of(r.data) == ECHO_MANY_CALL
+    let answer = r.answer
+    assert answer(raw(ECHO_MANY_ANSWER)) == .Some(EchoManyResult { orders: [order(), blank()], small: [1, 2, 255] })
+}
+
+test "signed, wide and fixed-size values" {
+    let wide = uint.U256.ZERO.wrapping_sub(uint.U256.from_u64(1)).shr(128)
+    let word: Vec<u8> = []
+    for _ in 0..32u64 { word.push(0xab) }
+    let r = here().numbers(blood3.Signed.from_i64(-1), blood3.Signed.from_i64(-128), wide, true, word, [1, 2, 3, 4, 5])
+    assert hex_of(r.data) == NUMBERS_CALL
+    let answer = r.answer
+    let .Some(n) = answer(raw(NUMBERS_ANSWER)) else { fail std.NotFound {} }
+    assert "${n.out0} ${n.out1} ${n.out2} ${n.out3} ${n.out5.len()}" == "-1 -128 340282366920938463463374607431768211455 true 5"
+}
+
+test "nested lists, text lists and overloads" {
+    let g = here().grid([[n(1), n(2), n(3)], []])
+    assert hex_of(g.data) == GRID_CALL
+    let grid = g.answer
+    assert grid(raw(GRID_ANSWER)) == .Some([[n(1), n(2), n(3)], []])
+    let t = here().names(["a", "", "bcd"])
+    assert hex_of(t.data) == NAMES_CALL
+    let names = t.answer
+    assert names(raw(NAMES_ANSWER)) == .Some(["a", "", "bcd"])
+    assert hex_of(here().pair(n(7)).data) == PAIR_CALL
+    let two = here().pair_2(n(7), bob())
+    assert hex_of(two.data) == PAIR_2_CALL
+    let pair = two.answer
+    let .Some(p) = pair(raw(PAIR_2_ANSWER)) else { fail std.NotFound {} }
+    assert p.sum == n(8) && p.out1 == bob()
+}
+
+test "a payable call carries coins" {
+    let w = here().place(order(), uint.U256.from_u64(42)).paying(uint.U256.from_u64(5))
+    assert hex_of(w.data) == PLACE_CALL && w.value == uint.U256.from_u64(5)
+}
+
+test "events come back typed, from this contract only" {
+    let logs: Vec<blood3.Log> = []
+    let t0: Vec<Vec<u8>> = []
+    for t in LOG_0_TOPICS { t0.push(raw(t)) }
+    let t1: Vec<Vec<u8>> = []
+    for t in LOG_1_TOPICS { t1.push(raw(t)) }
+    logs.push(blood3.Log { address: here().at, topics: t0.clone(), data: raw(LOG_0_DATA) })
+    logs.push(blood3.Log { address: here().at, topics: t1, data: raw(LOG_1_DATA) })
+    logs.push(blood3.Log { address: bob(), topics: t0, data: raw(LOG_0_DATA) })
+    let placed = here().placed_events(logs)
+    assert placed.len() == 1 && placed[0].id == uint.U256.from_u64(42) && placed[0].order == order()
+    let named = here().named_events(logs)
+    assert named.len() == 1 && named[0].ok && named[0].name_hash.len() == 32
+}
+
+test "the contract's own errors come back typed" {
+    assert reason(raw(FAIL_0)) == .Some(.Nope)
+    assert reason(raw(FAIL_1)) == .Some(.TooWild { mood: 1, limit: uint.U256.from_u64(7) })
+    assert reason(raw(FAIL_2)) == .Some(.Words { why: "no é", at_: Point { x: blood3.Signed.from_i64(-5), y: 9 } })
+    assert reason(raw("0x08c379a0")) is .None
+}
+
+test "values that don't fit never reach the chain" {
+    let huge = uint.U256.ZERO.wrapping_sub(uint.U256.from_u64(1))
+    let word: Vec<u8> = []
+    for _ in 0..32u64 { word.push(0) }
+    assert here().numbers(blood3.Signed.from_i64(0), blood3.Signed.from_i64(128), uint.U256.ZERO, true, word, []).data is .None
+    assert here().numbers(blood3.Signed.from_i64(0), blood3.Signed.from_i64(0), huge, true, word, []).data is .None
+    assert here().numbers(blood3.Signed.from_i64(0), blood3.Signed.from_i64(0), uint.U256.ZERO, true, [1], []).data is .None
+    assert here().echo_many([], [1, 2]).data is .None
+    assert here().echo_many([], [1, 2, 256]).data is .None
+}
+
+test "broken answers are refused, never misread" {
+    let whole = raw(ECHO_MANY_ANSWER)
+    let answer = here().echo_many([], [1, 2, 3]).answer
+    for cut in 0..whole.len() { assert answer(whole[0..cut].to_vec()) is .None }
+    // No byte flipped anywhere may crash it.
+    for i in 0..whole.len() {
+        let bent = whole.clone()
+        bent[i] = 255
+        let _ = answer(bent)
+    }
+}

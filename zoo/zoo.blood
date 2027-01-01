@@ -1,0 +1,345 @@
+/// Made from Zoo.json by Blood3. Don't edit it: run the command again when the contract changes.
+namespace zoo
+
+/// The contract at one address.
+@derive(Copy, Eq, Show)
+pub struct Contract { at: blood3.Address }
+
+pub fn at(address: blood3.Address) -> Contract { Contract { at: address } }
+
+@derive(Eq, Show)
+pub struct Point {
+    x: blood3.Signed,
+    y: u64,
+}
+
+fn Point.into_value(s: Point) -> blood3.Value {
+    .Many { v: [blood3.Value.Number { v: s.x.raw }, blood3.of_u64(s.y)] }
+}
+
+fn Point.from_value(v: blood3.Value) -> Point fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 2 { fail blood3.BadData {} }
+    let x = blood3.as_signed(all[0])?
+    let y = blood3.as_u64(all[1])?
+    Point { x, y }
+}
+
+@derive(Eq, Show)
+pub struct Order {
+    maker: blood3.Address,
+    path: Vec<Point>,
+    memo: str,
+    tag: Vec<u8>,
+}
+
+fn Order.into_value(s: Order) -> blood3.Value {
+    .Many { v: [blood3.Value.Address { v: s.maker }, blood3.Value.Many { v: s.path.map({ x0 => Point.into_value(x0) }) }, blood3.of_text(s.memo), blood3.Value.Bytes { v: s.tag.clone() }] }
+}
+
+fn Order.from_value(v: blood3.Value) -> Order fails { blood3.BadData } {
+    let all = blood3.as_many(v)?
+    if all.len() != 4 { fail blood3.BadData {} }
+    let maker = blood3.as_address(all[0])?
+    let path: Vec<Point> = []
+    for path_raw in blood3.as_many(all[1])? {
+        let path_one = Point.from_value(path_raw)?
+        path.push(path_one)
+    }
+    let memo = blood3.as_text(all[2])?
+    let tag = blood3.as_bytes(all[3])?
+    Order { maker, path, memo, tag }
+}
+
+/// `echo((address,(int128,uint64)[],string,bytes4)) pure returns ((address,(int128,uint64)[],string,bytes4))`
+pub fn Contract.echo(c: Contract, o: Order) -> blood3.Read<Order> {
+    blood3.Read { to: c.at, data: blood3.call_data("echo((address,(int128,uint64)[],string,bytes4))", [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }], [Order.into_value(o)]), answer: answer_echo }
+}
+
+fn take_echo(data: Vec<u8>) -> Order fails { blood3.BadData } {
+    let all = blood3.decode([.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }], data)?
+    let out0 = Order.from_value(all[0])?
+    out0
+}
+
+fn answer_echo(move data: Vec<u8>) -> Option<Order> {
+    let out: Option<Order> = try take_echo(data)
+    out
+}
+
+@derive(Eq, Show)
+pub struct EchoManyResult {
+    orders: Vec<Order>,
+    small: Vec<u64>,
+}
+
+/// `echoMany((address,(int128,uint64)[],string,bytes4)[],uint8[3]) pure returns ((address,(int128,uint64)[],string,bytes4)[], uint8[3])`
+pub fn Contract.echo_many(c: Contract, o: Vec<Order>, tiny: Vec<u64>) -> blood3.Read<EchoManyResult> {
+    blood3.Read { to: c.at, data: blood3.call_data("echoMany((address,(int128,uint64)[],string,bytes4)[],uint8[3])", [.List { of: [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }] }, .Array { of: [.Uint { bits: 8 }], n: 3 }], [blood3.Value.Many { v: o.map({ x0 => Order.into_value(x0) }) }, blood3.Value.Many { v: tiny.map({ x0 => blood3.of_u64(x0) }) }]), answer: answer_echo_many }
+}
+
+fn take_echo_many(data: Vec<u8>) -> EchoManyResult fails { blood3.BadData } {
+    let all = blood3.decode([.List { of: [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }] }, .Array { of: [.Uint { bits: 8 }], n: 3 }], data)?
+    let orders: Vec<Order> = []
+    for orders_raw in blood3.as_many(all[0])? {
+        let orders_one = Order.from_value(orders_raw)?
+        orders.push(orders_one)
+    }
+    let small: Vec<u64> = []
+    for small_raw in blood3.as_many(all[1])? {
+        let small_one = blood3.as_u64(small_raw)?
+        small.push(small_one)
+    }
+    EchoManyResult { orders, small }
+}
+
+fn answer_echo_many(move data: Vec<u8>) -> Option<EchoManyResult> {
+    let out: Option<EchoManyResult> = try take_echo_many(data)
+    out
+}
+
+@derive(Eq, Show)
+pub struct FailResult {
+}
+
+/// `fail(uint256) pure`
+pub fn Contract.fail_(c: Contract, n: uint.U256) -> blood3.Read<FailResult> {
+    blood3.Read { to: c.at, data: blood3.call_data("fail(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: n }]), answer: answer_fail_ }
+}
+
+fn take_fail_(data: Vec<u8>) -> FailResult fails { blood3.BadData } {
+    let all = blood3.decode([], data)?
+    FailResult {  }
+}
+
+fn answer_fail_(move data: Vec<u8>) -> Option<FailResult> {
+    let out: Option<FailResult> = try take_fail_(data)
+    out
+}
+
+/// `grid(uint256[][2]) pure returns (uint256[][2])`
+pub fn Contract.grid(c: Contract, g: Vec<Vec<uint.U256>>) -> blood3.Read<Vec<Vec<uint.U256>>> {
+    blood3.Read { to: c.at, data: blood3.call_data("grid(uint256[][2])", [.Array { of: [.List { of: [.Uint { bits: 256 }] }], n: 2 }], [blood3.Value.Many { v: g.map({ x0 => blood3.Value.Many { v: x0.map({ x1 => blood3.Value.Number { v: x1 } }) } }) }]), answer: answer_grid }
+}
+
+fn take_grid(data: Vec<u8>) -> Vec<Vec<uint.U256>> fails { blood3.BadData } {
+    let all = blood3.decode([.Array { of: [.List { of: [.Uint { bits: 256 }] }], n: 2 }], data)?
+    let out0: Vec<Vec<uint.U256>> = []
+    for out0_raw in blood3.as_many(all[0])? {
+        let out0_one: Vec<uint.U256> = []
+        for out0_one_raw in blood3.as_many(out0_raw)? {
+            let out0_one_one = blood3.as_u256(out0_one_raw)?
+            out0_one.push(out0_one_one)
+        }
+        out0.push(out0_one)
+    }
+    out0
+}
+
+fn answer_grid(move data: Vec<u8>) -> Option<Vec<Vec<uint.U256>>> {
+    let out: Option<Vec<Vec<uint.U256>>> = try take_grid(data)
+    out
+}
+
+/// `names(string[]) pure returns (string[])`
+pub fn Contract.names(c: Contract, s: Vec<str>) -> blood3.Read<Vec<str>> {
+    blood3.Read { to: c.at, data: blood3.call_data("names(string[])", [.List { of: [.Text] }], [blood3.Value.Many { v: s.map({ x0 => blood3.of_text(x0) }) }]), answer: answer_names }
+}
+
+fn take_names(data: Vec<u8>) -> Vec<str> fails { blood3.BadData } {
+    let all = blood3.decode([.List { of: [.Text] }], data)?
+    let out0: Vec<str> = []
+    for out0_raw in blood3.as_many(all[0])? {
+        let out0_one = blood3.as_text(out0_raw)?
+        out0.push(out0_one)
+    }
+    out0
+}
+
+fn answer_names(move data: Vec<u8>) -> Option<Vec<str>> {
+    let out: Option<Vec<str>> = try take_names(data)
+    out
+}
+
+@derive(Eq, Show)
+pub struct NumbersResult {
+    out0: blood3.Signed,
+    out1: blood3.Signed,
+    out2: uint.U256,
+    out3: bool,
+    out4: Vec<u8>,
+    out5: Vec<u8>,
+}
+
+/// `numbers(int256,int8,uint128,bool,bytes32,bytes) pure returns (int256, int8, uint128, bool, bytes32, bytes)`
+pub fn Contract.numbers(c: Contract, a: blood3.Signed, b: blood3.Signed, c_: uint.U256, d: bool, e: Vec<u8>, f: Vec<u8>) -> blood3.Read<NumbersResult> {
+    blood3.Read { to: c.at, data: blood3.call_data("numbers(int256,int8,uint128,bool,bytes32,bytes)", [.Int { bits: 256 }, .Int { bits: 8 }, .Uint { bits: 128 }, .Bool, .Fixed { size: 32 }, .Bytes], [blood3.Value.Number { v: a.raw }, blood3.Value.Number { v: b.raw }, blood3.Value.Number { v: c_ }, blood3.Value.Bool { v: d }, blood3.Value.Bytes { v: e.clone() }, blood3.Value.Bytes { v: f.clone() }]), answer: answer_numbers }
+}
+
+fn take_numbers(data: Vec<u8>) -> NumbersResult fails { blood3.BadData } {
+    let all = blood3.decode([.Int { bits: 256 }, .Int { bits: 8 }, .Uint { bits: 128 }, .Bool, .Fixed { size: 32 }, .Bytes], data)?
+    let out0 = blood3.as_signed(all[0])?
+    let out1 = blood3.as_signed(all[1])?
+    let out2 = blood3.as_u256(all[2])?
+    let out3 = blood3.as_bool(all[3])?
+    let out4 = blood3.as_bytes(all[4])?
+    let out5 = blood3.as_bytes(all[5])?
+    NumbersResult { out0, out1, out2, out3, out4, out5 }
+}
+
+fn answer_numbers(move data: Vec<u8>) -> Option<NumbersResult> {
+    let out: Option<NumbersResult> = try take_numbers(data)
+    out
+}
+
+/// `paid(uint256) view returns (uint256)`
+pub fn Contract.paid(c: Contract, arg0: uint.U256) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("paid(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: arg0 }]), answer: answer_paid }
+}
+
+fn take_paid(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_paid(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_paid(data)
+    out
+}
+
+/// `pair(uint256) pure returns (uint256)`
+pub fn Contract.pair(c: Contract, a: uint.U256) -> blood3.Read<uint.U256> {
+    blood3.Read { to: c.at, data: blood3.call_data("pair(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: a }]), answer: answer_pair }
+}
+
+fn take_pair(data: Vec<u8>) -> uint.U256 fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }], data)?
+    let out0 = blood3.as_u256(all[0])?
+    out0
+}
+
+fn answer_pair(move data: Vec<u8>) -> Option<uint.U256> {
+    let out: Option<uint.U256> = try take_pair(data)
+    out
+}
+
+@derive(Eq, Show)
+pub struct Pair2Result {
+    sum: uint.U256,
+    out1: blood3.Address,
+}
+
+/// `pair(uint256,address) pure returns (uint256, address)`
+pub fn Contract.pair_2(c: Contract, a: uint.U256, b: blood3.Address) -> blood3.Read<Pair2Result> {
+    blood3.Read { to: c.at, data: blood3.call_data("pair(uint256,address)", [.Uint { bits: 256 }, .Address], [blood3.Value.Number { v: a }, blood3.Value.Address { v: b }]), answer: answer_pair_2 }
+}
+
+fn take_pair_2(data: Vec<u8>) -> Pair2Result fails { blood3.BadData } {
+    let all = blood3.decode([.Uint { bits: 256 }, .Address], data)?
+    let sum = blood3.as_u256(all[0])?
+    let out1 = blood3.as_address(all[1])?
+    Pair2Result { sum, out1 }
+}
+
+fn answer_pair_2(move data: Vec<u8>) -> Option<Pair2Result> {
+    let out: Option<Pair2Result> = try take_pair_2(data)
+    out
+}
+
+/// `place((address,(int128,uint64)[],string,bytes4),uint256) payable`
+pub fn Contract.place(c: Contract, o: Order, id: uint.U256) -> blood3.Payable {
+    blood3.Payable { to: c.at, data: blood3.call_data("place((address,(int128,uint64)[],string,bytes4),uint256)", [.Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }, .Uint { bits: 256 }], [Order.into_value(o), blood3.Value.Number { v: id }]) }
+}
+
+/// The event `Named(string,bool)`.
+@derive(Eq, Show)
+pub struct Named {
+    name_hash: Vec<u8>,
+    ok: bool,
+}
+
+fn take_named_event(log: blood3.Log) -> Named fails { blood3.BadData } {
+    if log.topics.len() != 2 || log.topics[0] != blood3.topic("Named(string,bool)") { fail blood3.BadData {} }
+    let all = blood3.decode([.Bool], log.data)?
+    let name_hash = blood3.as_bytes(blood3.decode([.Fixed { size: 32 }], log.topics[1])?[0])?
+    let ok = blood3.as_bool(all[0])?
+    Named { name_hash, ok }
+}
+
+/// Every `Named` event this contract left in `logs`.
+pub fn Contract.named_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<Named> = try take_named_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The event `Placed(address,uint256,string,(address,(int128,uint64)[],string,bytes4))`.
+@derive(Eq, Show)
+pub struct Placed {
+    who: blood3.Address,
+    id: uint.U256,
+    memo: str,
+    order: Order,
+}
+
+fn take_placed_event(log: blood3.Log) -> Placed fails { blood3.BadData } {
+    if log.topics.len() != 3 || log.topics[0] != blood3.topic("Placed(address,uint256,string,(address,(int128,uint64)[],string,bytes4))") { fail blood3.BadData {} }
+    let all = blood3.decode([.Text, .Tuple { of: [.Address, .List { of: [.Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }] }, .Text, .Fixed { size: 4 }] }], log.data)?
+    let who = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let id = blood3.as_u256(blood3.decode([.Uint { bits: 256 }], log.topics[2])?[0])?
+    let memo = blood3.as_text(all[0])?
+    let order = Order.from_value(all[1])?
+    Placed { who, id, memo, order }
+}
+
+/// Every `Placed` event this contract left in `logs`.
+pub fn Contract.placed_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<Placed> = try take_placed_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}
+
+/// The contract's own errors. Get one from `reason`.
+@derive(Eq, Show)
+pub enum Reason {
+    Nope,
+    TooWild { mood: u64, limit: uint.U256 },
+    Words { why: str, at_: Point },
+}
+
+fn take_reason(data: Vec<u8>) -> Reason fails { blood3.BadData } {
+    if data.len() < 4 { fail blood3.BadData {} }
+    let code = data[0..4].to_vec()
+    let rest = data[4..data.len()].to_vec()
+    if code == blood3.selector("Nope()") {
+        return .Nope
+    }
+    if code == blood3.selector("TooWild(uint8,uint256)") {
+        let all = blood3.decode([.Uint { bits: 8 }, .Uint { bits: 256 }], rest)?
+        let mood = blood3.as_u64(all[0])?
+        let limit = blood3.as_u256(all[1])?
+        return .TooWild { mood, limit }
+    }
+    if code == blood3.selector("Words(string,(int128,uint64))") {
+        let all = blood3.decode([.Text, .Tuple { of: [.Int { bits: 128 }, .Uint { bits: 64 }] }], rest)?
+        let why = blood3.as_text(all[0])?
+        let at_ = Point.from_value(all[1])?
+        return .Words { why, at_ }
+    }
+    fail blood3.BadData {}
+}
+
+/// Which of the contract's errors `data` is, if it's one of them.
+pub fn reason(data: Vec<u8>) -> Option<Reason> {
+    let out: Option<Reason> = try take_reason(data)
+    out
+}

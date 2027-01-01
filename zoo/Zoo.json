@@ -1,0 +1,558 @@
+[
+ {
+  "type": "function",
+  "name": "echo",
+  "inputs": [
+   {
+    "name": "o",
+    "type": "tuple",
+    "internalType": "struct Zoo.Order",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "tuple",
+    "internalType": "struct Zoo.Order",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "echoMany",
+  "inputs": [
+   {
+    "name": "o",
+    "type": "tuple[]",
+    "internalType": "struct Zoo.Order[]",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   },
+   {
+    "name": "tiny",
+    "type": "uint8[3]",
+    "internalType": "uint8[3]"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "orders",
+    "type": "tuple[]",
+    "internalType": "struct Zoo.Order[]",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   },
+   {
+    "name": "small",
+    "type": "uint8[3]",
+    "internalType": "uint8[3]"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "fail",
+  "inputs": [
+   {
+    "name": "n",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "grid",
+  "inputs": [
+   {
+    "name": "g",
+    "type": "uint256[][2]",
+    "internalType": "uint256[][2]"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256[][2]",
+    "internalType": "uint256[][2]"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "names",
+  "inputs": [
+   {
+    "name": "s",
+    "type": "string[]",
+    "internalType": "string[]"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "string[]",
+    "internalType": "string[]"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "numbers",
+  "inputs": [
+   {
+    "name": "a",
+    "type": "int256",
+    "internalType": "int256"
+   },
+   {
+    "name": "b",
+    "type": "int8",
+    "internalType": "int8"
+   },
+   {
+    "name": "c",
+    "type": "uint128",
+    "internalType": "uint128"
+   },
+   {
+    "name": "d",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "e",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "f",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "int256",
+    "internalType": "int256"
+   },
+   {
+    "name": "",
+    "type": "int8",
+    "internalType": "int8"
+   },
+   {
+    "name": "",
+    "type": "uint128",
+    "internalType": "uint128"
+   },
+   {
+    "name": "",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "paid",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pair",
+  "inputs": [
+   {
+    "name": "a",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "pair",
+  "inputs": [
+   {
+    "name": "a",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "b",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "sum",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "pure"
+ },
+ {
+  "type": "function",
+  "name": "place",
+  "inputs": [
+   {
+    "name": "o",
+    "type": "tuple",
+    "internalType": "struct Zoo.Order",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   },
+   {
+    "name": "id",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "payable"
+ },
+ {
+  "type": "event",
+  "name": "Named",
+  "inputs": [
+   {
+    "name": "name",
+    "type": "string",
+    "indexed": true,
+    "internalType": "string"
+   },
+   {
+    "name": "ok",
+    "type": "bool",
+    "indexed": false,
+    "internalType": "bool"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "Placed",
+  "inputs": [
+   {
+    "name": "who",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "id",
+    "type": "uint256",
+    "indexed": true,
+    "internalType": "uint256"
+   },
+   {
+    "name": "memo",
+    "type": "string",
+    "indexed": false,
+    "internalType": "string"
+   },
+   {
+    "name": "order",
+    "type": "tuple",
+    "indexed": false,
+    "internalType": "struct Zoo.Order",
+    "components": [
+     {
+      "name": "maker",
+      "type": "address",
+      "internalType": "address"
+     },
+     {
+      "name": "path",
+      "type": "tuple[]",
+      "internalType": "struct Zoo.Point[]",
+      "components": [
+       {
+        "name": "x",
+        "type": "int128",
+        "internalType": "int128"
+       },
+       {
+        "name": "y",
+        "type": "uint64",
+        "internalType": "uint64"
+       }
+      ]
+     },
+     {
+      "name": "memo",
+      "type": "string",
+      "internalType": "string"
+     },
+     {
+      "name": "tag",
+      "type": "bytes4",
+      "internalType": "bytes4"
+     }
+    ]
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "error",
+  "name": "Nope",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "TooWild",
+  "inputs": [
+   {
+    "name": "mood",
+    "type": "uint8",
+    "internalType": "enum Zoo.Mood"
+   },
+   {
+    "name": "limit",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "Words",
+  "inputs": [
+   {
+    "name": "why",
+    "type": "string",
+    "internalType": "string"
+   },
+   {
+    "name": "at",
+    "type": "tuple",
+    "internalType": "struct Zoo.Point",
+    "components": [
+     {
+      "name": "x",
+      "type": "int128",
+      "internalType": "int128"
+     },
+     {
+      "name": "y",
+      "type": "uint64",
+      "internalType": "uint64"
+     }
+    ]
+   }
+  ]
+ }
+]

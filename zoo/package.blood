@@ -1,0 +1,2 @@
+/// A contract with every awkward type in it, used to test the generated code.
+Package { name: "zoo", deps: [Dep { name: "blood3" }, Dep { name: "uint", source: .Blood }] }
