@@ -72,6 +72,38 @@ pub enum Failure {
     Other,
 }
 
+/// The wallet's logo as an image, or `None` if it didn't give a usable one. Style it as `img`.
+pub fn Wallet.logo(w: Wallet) -> Option<html.Html> {
+    if w.icon.is_empty() { return .None }
+    .Some(inert_image(w.icon, ""))
+}
+
+/// An `img` from a `data:` address that `safe_icon` has checked.
+fn inert_image(src: str, alt: str) -> html.Html {
+    html.build({ mut b => b.void_element_with("img", { mut t =>
+        t.attrs(html.Attrs.new().raw_trusted("src", src).set("alt", alt))
+    }) })
+}
+
+/// `html` refuses every `data:` address written as text, because some can run code. A picture inside an
+/// `img` can't, so wallet logos are let through if that's all they are.
+fn safe_icon(raw: str, most: u64 = 200_000) -> str {
+    let s = raw.trim().clone()
+    let low = std.text.ascii_lower_str(s[0..std.num.min(s.len(), 24)].clone())
+    let known = false
+    for kind in ["svg+xml", "png", "jpeg", "jpg", "webp", "gif", "avif"] {
+        if low.starts_with("data:image/$kind,") || low.starts_with("data:image/$kind;") { known = true }
+    }
+    if !known || s.len() > most { return "" }
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        // Anything that could end the attribute, or isn't allowed in an address, is percent-encoded.
+        if b > 32 && b < 127 && b != '"' && b != '\'' && b != '<' && b != '>' && b != '`' { out.push_byte(b) } else { out.push("%${std.enc.hex_str([b])}") }
+    }
+    out
+}
+
 enum Ask {
     Slot { key: str },
     Connect { epoch: u64 },
@@ -583,8 +615,7 @@ fn take(mut l: Link, msg: std.json.Value) -> bool {
             if l.solo { return true }
             let id = text_at(msg, "id")
             for w in l.offered { if w.id == id { return true } }
-            let icon = text_at(msg, "icon")
-            if !id.is_empty() { l.offered.push(Wallet { id, name: text_at(msg, "name"), icon: if icon.starts_with("data:image/") { icon } else { "" } }) }
+            if !id.is_empty() { l.offered.push(Wallet { id, name: text_at(msg, "name"), icon: safe_icon(text_at(msg, "icon")) }) }
         },
         "resume" => { let id = text_at(msg, "id"); join_wallet(mut l, id, true) },
         "accounts" => if l.chosen == text_at(msg, "id") {

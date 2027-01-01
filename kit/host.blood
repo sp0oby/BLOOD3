@@ -74,7 +74,7 @@ async function askChain(calls) {
 async function askOne({ id, via, wallet, method, params }) {
   try {
     if (via === "wallet") return { id, result: (await wallets.get(wallet).request({ method, params })) ?? null };
-    const file = await fetch(method);
+    const file = await fetch(method, { signal: AbortSignal.timeout(20000) });
     if (!file.ok) throw new Error(`${method} is missing`);
     return { id, result: await file.text() };
   } catch (e) { return { id, error: failure(e) } }

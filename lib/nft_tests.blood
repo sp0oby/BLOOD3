@@ -1,0 +1,27 @@
+namespace blood3
+
+const GATE: str = "https://ipfs.io/"
+
+test "token addresses" {
+    assert web_address("ipfs://bafy/1.json", GATE) == "https://ipfs.io/ipfs/bafy/1.json"
+    assert web_address("ipfs://ipfs/Qm/1", GATE) == "https://ipfs.io/ipfs/Qm/1"
+    assert web_address(" https://a.test/1 ", GATE) == "https://a.test/1" && web_address("art/1.png", GATE) == "art/1.png"
+}
+
+test "metadata from BloodLips and from contracts" {
+    let json = "{\"name\":\"Bug #1\",\"image\":\"ipfs://bafy/1.png\",\"attributes\":[{\"trait_type\":\"Paper\",\"value\":\"White\"},{\"trait_type\":\"Level\",\"value\":7},{\"trait_type\":\"Empty\"}]}"
+    let .Some(p) = read_piece(json, GATE) else { fail std.NotFound {} }
+    assert p.name == "Bug #1" && p.image == "https://ipfs.io/ipfs/bafy/1.png" && p.traits.len() == 2 && p.traits[1].value == "7"
+    let l = Link.new(ethereum(""))
+    let chain = "data:application/json;base64,${std.enc.base64_str(std.bytes.of_str("{\"name\":\"On chain\",\"image\":\"data:image/svg+xml;base64,PHN2Zy8+\"}"), .Standard)}"
+    let .Some(q) = l.piece(chain, GATE) else { fail std.NotFound {} }
+    assert q.name == "On chain" && q.picture().as_str() == "<img src=\"data:image/svg+xml;base64,PHN2Zy8+\" alt=\"On chain\">"
+    assert l.piece("data:application/json;utf8,{\"name\":\"Plain 100%\",\"image\":\"ipfs://x\"}", GATE) is .Some(_)
+}
+
+test "hostile metadata stays inert" {
+    for bad in ["nope", "{}", "{\"image\":\"data:text/html,<script>\"}", "{\"image\":5}"] { assert read_piece(bad, GATE) is .None }
+    let .Some(p) = read_piece("{\"name\":\"<b>'\",\"image\":\"javascript:alert(1)\"}", GATE) else { fail std.NotFound {} }
+    let shown = p.picture().into_str()
+    assert !shown.contains("javascript") && !shown.contains("<b>")
+}

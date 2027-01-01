@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.2.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -31,6 +31,7 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **Reads that look after themselves.** Ask for a value where you show it. Blood3 batches the questions, remembers the answers and refreshes them.
 - **A rehearsal before every transaction.** It runs against the chain first. If it would fail, the wallet never opens and you get the contract's own error.
 - **Signing.** Messages, Sign in with Ethereum, and typed data such as gasless token approvals.
+- **NFTs.** Turn a `tokenURI` into a name, a picture and traits, from IPFS, the web or fully on chain.
 - **Any browser wallet.** It finds wallets through EIP-6963 and can switch or add the network.
 - **The page in Blood.** You write no JavaScript files. Blood3 brings one script of about 120 lines, because browsers only let JavaScript talk to wallets.
 - **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
@@ -182,6 +183,18 @@ if blood3.split_signature(bytes) is .Some(p) {
 `nonce` comes from the token's `nonces(owner)`. Treat a signed permit like a payment: whoever holds it can use it.
 
 **Anything else typed.** Build a `blood3.Typed` with a `Domain`, its `Shape`s and a message. Nested structs and lists work, and values that don't fit are refused before the wallet opens.
+
+## NFT art
+
+```blood
+if link.get(nft.token_uri(id)) is .Some(uri) && link.piece(uri, "https://ipfs.io") is .Some(piece) {
+    html"<figure>${piece.picture()}<figcaption>${piece.name}</figcaption></figure>"
+}
+```
+
+`piece.traits` is a list of `kind` and `value`. The page may only load from places you name, so add the gateway to your site: `allow: ["https://ipfs.io"]`.
+
+Metadata and wallet logos come from strangers. Blood3 shows both as inert pictures, and `wallet.logo()` is `None` when a wallet doesn't send a usable one.
 
 ### Any chain
 

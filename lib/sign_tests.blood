@@ -106,3 +106,11 @@ test "a page signs in from start to finish" {
     s.press("clear")
     assert s.html().contains("<p>none</p>")
 }
+
+test "wallet logos can only be pictures" {
+    for good in ["data:image/svg+xml;base64,PHN2Zy8+", "\n data:image/png;base64,iVBO", "data:image/svg+xml,%3Csvg/%3E"] { assert safe_icon(good) == good.trim() }
+    for bad in ["", "javascript:alert(1)", "data:text/html,<b>", "https://x.test/a.png", "data:image/svgx,1"] { assert safe_icon(bad) == "" }
+    let w = Wallet { id: "x", name: "X", icon: safe_icon("data:image/svg+xml,<svg onload=\"a()\">' x") }
+    let .Some(img) = w.logo() else { fail std.NotFound {} }
+    assert img.as_str() == "<img src=\"data:image/svg+xml,%3csvg%20onload=%22a()%22%3e%27%20x\" alt=\"\">"
+}
