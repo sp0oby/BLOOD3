@@ -41,6 +41,14 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
 - **No keys.** The wallet does all the signing.
 
+## Made with it
+
+Both of these are [BloodMint](https://github.com/sp0oby/BLOODMINT). The pages, the wallet connection and the transactions are all Blood:
+
+| A mint page | The page that deploys and runs it |
+| --- | --- |
+| ![A mint page showing the newest pieces](docs/mint.png) | ![Buttons to open the sale, set prices and reveal the art](docs/owner.png) |
+
 ## The kit
 
 | | |
