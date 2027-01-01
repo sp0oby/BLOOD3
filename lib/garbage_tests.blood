@@ -1,0 +1,181 @@
+namespace blood3
+
+// Everything here comes from strangers: wallets, RPCs, phones, and whoever wrote a token's metadata.
+// None of it may stop the page.
+
+struct Dice { state: u64 }
+
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    d.state % sides
+}
+
+fn dice(seed: u64) -> Dice { let d = Dice { state: seed ^ 0x9e3779b97f4a7c15 }; if d.state == 0 { d.state = 1 }; d }
+
+/// A JSON value nobody asked for.
+fn odd(mut d: Dice) -> str {
+    let all = [
+        "null", "true", "-1", "0", "1.5", "9223372036854775807", "-9223372036854775808", "18446744073709551615", "1e300", "[]", "{}", "[[]]", "[null,{}]",
+        "\"\"", "\"0x\"", "\"0x0\"", "\"0xzz\"", "\"0xffffffffffffffff\"", "\"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"",
+        "\"0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"", "\"é\"", "\"aaaaé\"", "\"data:image/png;base64,é\"", "\"data:image/é\"", "\"ipfs://\"", "\"ipfs:/é\"",
+        "\"data:application/json\"", "\"data:application/json,%\"", "\"data:application/json;base64,/w==\"", "\"eip155:1:\"", "\"eip155:99999999999999999999:0x\"", "\"\\u0000\"", "\"🩸🩸🩸🩸🩸🩸🩸🩸\"", "\"{id}{id}\"",
+    ]
+    all[d.roll(all.len())].clone()
+}
+
+/// The same message with some of its values swapped for odd ones.
+fn spoil(mut d: Dice, v: std.json.Value, chance: u64) -> str {
+    if d.roll(chance) == 0 { return odd(mut d) }
+    if v.is_array() {
+        let out: Vec<str> = []
+        for i in 0..v.len() { let one = v.at_view(i); if one is .Some(x) { if d.roll(12) != 0 { out.push(spoil(mut d, x, chance)) } } }
+        return "[${std.text.join(out, ",")}]"
+    }
+    if v is .Object { keys, .. } {
+        let out: Vec<str> = []
+        for n in 0..keys.len() { let k = keys[n].clone(); let one = v.get_view(k); if one is .Some(x) { if d.roll(12) != 0 { out.push("${std.json.Value.encode(.Str { value: k.clone() })}:${spoil(mut d, x, chance)}") } } }
+        return "{${std.text.join(out, ",")}}"
+    }
+    std.json.Value.encode(v)
+}
+
+fn parsed(s: str) -> std.json.Value { let v: Option<std.json.Value> = try std.json.Value.parse(s); v ?? .Null }
+
+fn text_of(mut d: Dice) -> str { let v = parsed(odd(mut d)); v.as_str() ?? "é." }
+
+/// What a well-behaved RPC or wallet would say.
+fn good_answer(c: Call) -> str {
+    match c.method {
+        "eth_getLogs" => "[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0x${std.enc.hex_str(std.crypto.keccak256(std.bytes.of_str("Ping(uint256)")))}\"],\"data\":\"0x\",\"blockNumber\":\"0x5\",\"transactionHash\":\"0xaa\"}]",
+        "eth_getTransactionReceipt" => "{\"status\":\"0x1\",\"blockNumber\":\"0x5\",\"logs\":[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0xaa\"],\"data\":\"0x\"}]}",
+        "eth_getBlockByNumber" => "{\"baseFeePerGas\":\"0x7\",\"number\":\"0x9\"}",
+        "eth_feeHistory" => "{\"baseFeePerGas\":[\"0x7\",\"0x8\"],\"reward\":[[\"0x1\"]]}",
+        "eth_requestAccounts" | "eth_accounts" => "[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]",
+        "eth_sendTransaction" => "\"0x${std.enc.hex_str(std.crypto.keccak256([1]))}\"",
+        "eth_chainId" => "\"0x1\"",
+        _ => "\"0x5\"",
+    }
+}
+
+test "wallets and RPCs that answer with nonsense" (seed: u64) {
+    let d = dice(seed)
+    let l = Link.new(ethereum("https://a.test").backed_by(["https://b.test"]))
+    for m in ["{\"kind\":\"start\",\"now\":1700000000,\"host\":\"a.test\",\"page\":\"https://a.test\",\"luck\":\"0x\",\"kept\":\"\"}", "{\"kind\":\"wallet\",\"id\":\"w\",\"name\":\"W\",\"icon\":\"data:image/png;base64,aa\"}"] {
+        let _ = take(mut l, parsed(spoil(mut d, parsed(m), 9)))
+        let _ = take(mut l, parsed(m))
+    }
+    l.connect("w")
+    let pay = Write { to: ZERO_ADDRESS, data: .Some([1, 2, 3, 4]), value: uint.U256.from_u64(5) }
+    for turn in 0..12u64 {
+        l.round += 1
+        let _ = l.balance(ZERO_ADDRESS)
+        let _ = l.fee(pay)
+        let _ = l.past(ping(), if turn % 2 == 0 { .Last { blocks: 500 } } else { .Block { n: 18446744073709551615 } })
+        let _ = l.piece_from("ipfs://a/1", ["https://g.test", "https://h.test"])
+        let _ = l.address_of("vitalik.eth", ethereum("https://a.test"))
+        let _ = l.name_of(ZERO_ADDRESS, ethereum("https://a.test"))
+        settle(mut l)
+        if turn == 4 { l.send(pay) }
+        if turn == 9 { l.sign("hello") }
+        let calls = std.mem.take(mut l.calls)
+        for c in calls {
+            let said = spoil(mut d, parsed(good_answer(c)), 6)
+            let body = if d.roll(6) == 0 { "\"error\":${spoil(mut d, parsed("{\"code\":4001,\"message\":\"no\",\"data\":\"0x08c379a0\"}"), 4)}" } else { "\"result\":$said" }
+            let _ = take(mut l, parsed("{\"kind\":\"replies\",\"now\":${d.roll(1 << 40)},\"replies\":[{\"id\":${c.id},$body}]}"))
+        }
+        let _ = take(mut l, parsed(spoil(mut d, parsed("{\"kind\":\"accounts\",\"id\":\"w\",\"accounts\":[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]}"), 9)))
+        let _ = take(mut l, parsed(spoil(mut d, parsed("{\"kind\":\"chain\",\"id\":\"w\",\"chain\":\"0x1\"}"), 9)))
+        let _ = take(mut l, parsed("{\"kind\":\"tick\"}"))
+        let _ = l.why()
+    }
+}
+
+test "a phone that says anything at all" (seed: u64) {
+    let d = dice(seed)
+    let l = Link.new(ethereum("https://a.test"))
+    l.phone.setup = .Some(WalletConnect { project: "p", name: "n" })
+    for i in 0..32u64 { l.phone.pool.push(i.to_u8()) }
+    l.clock = 1700000000
+    let who = "eip155:1:0x70997970c51812dc3a010c7d01b50e0d17dc79c8"
+    let c = channel_from(l.phone.pool.clone())
+    let nonce: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let settled = "{\"id\":5,\"jsonrpc\":\"2.0\",\"method\":\"wc_sessionSettle\",\"params\":{\"controller\":{\"publicKey\":\"aa\",\"metadata\":{\"name\":\"Phone\",\"redirect\":{\"native\":\"app://\"}}},\"namespaces\":{\"eip155\":{\"accounts\":[\"$who\"]}},\"expiry\":1800000000}}"
+    let told = [settled, "{\"id\":6,\"method\":\"wc_sessionUpdate\",\"params\":{\"namespaces\":{\"eip155\":{\"accounts\":[\"$who\"]}}}}", "{\"id\":7,\"method\":\"wc_sessionExtend\",\"params\":{\"expiry\":1900000000}}", "{\"id\":8,\"method\":\"wc_sessionEvent\",\"params\":{}}", "{\"id\":9,\"result\":\"0xaa\"}", "{\"id\":9,\"error\":{\"code\":5000,\"message\":\"no\"}}"]
+    for _ in 0..12u64 {
+        let w = Waiting { channel: channel_from([1]), secret: l.phone.pool.clone(), propose: 5, until: 1800000000, peer: "aa", session: .Some(c.clone()) }
+        if d.roll(3) == 0 { l.phone.waiting = .Some(move w) }
+        if l.phone.live is .None { l.phone.live = .Some(Session2 { channel: c.clone(), peer: "aa", peer_name: "P", app: "", accounts: [who.clone()], until: 1800000000 }) }
+        l.connect(PHONE)
+        l.switch_chain()
+        phone_calls(mut l)
+        l.calls = []
+        let inside = spoil(mut d, parsed(told[d.roll(told.len())]), 10)
+        let message = if d.roll(5) == 0 { text_of(mut d) } else { seal(c.key, nonce, inside) }
+        let frame = "{\"id\":77,\"jsonrpc\":\"2.0\",\"method\":\"irn_subscription\",\"params\":{\"id\":\"x\",\"data\":{\"topic\":\"${c.topic}\",\"message\":${std.json.Value.encode(.Str { value: message })}}}}"
+        on_socket(mut l, ["open", "text", "text", "text", "closed", "é"][d.roll(6)], if d.roll(4) == 0 { spoil(mut d, parsed(frame), 6) } else { frame })
+        on_socket(mut l, "text", frame)
+        phone_tick(mut l)
+        let _ = l.pairing()
+        let _ = l.phone_app()
+    }
+}
+
+test "metadata from anyone" (seed: u64) {
+    let d = dice(seed)
+    let fine = "{\"name\":\"A\",\"image\":\"ipfs://a/1.png\",\"animation_url\":\"ipfs://a/1.mp4\",\"attributes\":[{\"trait_type\":\"Paper\",\"value\":\"White\"},{\"trait_type\":\"Level\",\"value\":7}]}"
+    for _ in 0..20u64 {
+        let json = spoil(mut d, parsed(fine), 5)
+        for uri in ["data:application/json,$json", text_of(mut d)] {
+            let l = Link.new(ethereum("https://a.test"))
+            if l.piece_of(uri, uint.U256.from_u64(seed), ["https://g.test"]) is .Some(p) { let _ = p.show(); let _ = p.media() }
+        }
+        if read_piece(json, text_of(mut d)) is .Some(p) { let _ = p.show() }
+    }
+}
+
+test "text nobody would type" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..40u64 {
+        let s = text_of(mut d)
+        if d.roll(2) == 0 { s.push(text_of(mut d)) }
+        let _ = (unhex(s), parse_quantity(s), Address.parse(s))
+        let _ = parse_units(s, d.roll(80))
+        let _ = (qr(s), snake(s), camel(s))
+        let _ = (is_plain_name(s), namehash(s).len(), packed_name(s).len())
+        let _ = (safe_icon(s), is_app_link(s), split_account(s))
+        let _ = unseal([1], s)
+    }
+}
+
+test "contract answers of the wrong shape" (seed: u64) {
+    let d = dice(seed)
+    let kinds: Vec<Kind> = [.Uint { bits: 8 }, .Int { bits: 24 }, .Address, .Bool, .Fixed { size: 4 }, .Bytes, .Text, .List { of: [.Text] }, .Array { of: [.Bytes], n: 2 }, .Tuple { of: [.List { of: [.Uint { bits: 256 }] }, .Bool] }]
+    for _ in 0..40u64 {
+        let data: Vec<u8> = []
+        for _ in 0..d.roll(12) {
+            // Mostly small numbers, since those pass for offsets and lengths.
+            let small = d.roll(3) != 0
+            for i in 0..32u64 { data.push(if small { if i == 31 { (d.roll(9) * 32 % 256).to_u8() } else { 0 } } else { d.roll(256).to_u8() }) }
+        }
+        for _ in 0..d.roll(5) { data.push(1) }
+        for k in kinds { let _: Option<Vec<Value>> = try decode([k.clone()], data) }
+        let _: Option<Vec<Value>> = try decode(kinds.clone(), data)
+        let _ = (said(data.clone()), an_address(data.clone()), a_name(data.clone()))
+    }
+}
+
+test "an ABI file that's been damaged" (seed: u64) {
+    let d = dice(seed)
+    let abi = "[{\"type\":\"function\",\"name\":\"mint\",\"stateMutability\":\"payable\",\"inputs\":[{\"name\":\"to\",\"type\":\"address\"},{\"name\":\"p\",\"type\":\"tuple[]\",\"internalType\":\"struct A.B[]\",\"components\":[{\"name\":\"x\",\"type\":\"uint256[3]\"}]}],\"outputs\":[{\"name\":\"\",\"type\":\"uint256\"}]},{\"type\":\"event\",\"name\":\"Sent\",\"anonymous\":false,\"inputs\":[{\"name\":\"a\",\"type\":\"address\",\"indexed\":true}]},{\"type\":\"error\",\"name\":\"No\",\"inputs\":[]}]"
+    for _ in 0..6u64 { let _: Option<str> = try bind(spoil(mut d, parsed(abi), 12), "a", "b") }
+}
+
+test "a picture address with accents in it" {
+    for s in ["aaaaé.png", "日本語/1.png", "é", "ipfs://é/1.png", "dataé", "🩸"] {
+        let .Some(p) = read_piece("{\"name\":\"x\",\"image\":\"$s\",\"animation_url\":\"$s\"}", "https://g.test") else { fail std.NotFound {} }
+        assert p.image == web_address(s, "https://g.test")
+    }
+    assert safe_icon("data:image/é").is_empty()
+}

@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -67,6 +67,8 @@ You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to d
    curl -fsSL https://blood-lang.org/install.sh | sh
    export PATH="$HOME/.blood/bin:$PATH"
    ```
+
+   If you get a newer Blood than `0.0.30`, that's fine. This repo asks for `0.0.30`, and Blood offers to download it. Say yes, or run `blood toolchain install 0.0.30`.
 
 2. Fork this repo, clone your fork, and run the example:
 
@@ -333,6 +335,13 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
 
 ## Changelog
+
+**0.4.1**
+
+- Fixed: a picture address with accents or emoji near the start could stop the page.
+- Fixed: an RPC reporting an impossible block number could stop the page.
+- New tests feed damaged messages from wallets, RPCs, phones and token metadata to the library.
+- The repo now names the Blood version it needs, so a newer Blood still builds it.
 
 **0.4.0**
 

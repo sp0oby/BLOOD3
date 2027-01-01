@@ -4,7 +4,7 @@ Blood3 lets a Blood program read and write contracts from a web page, through th
 
 ## Before you start
 
-1. Load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax.
+1. Load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax. If Blood says version `0.0.30` isn't installed, run `blood toolchain install 0.0.30`.
 2. Read `README.md`, then `examples/tip/tip.blood`. It's a whole page in one file.
 3. To see everything in use, read `page.blood` in [BloodMint](https://github.com/sp0oby/BLOODMINT).
 
