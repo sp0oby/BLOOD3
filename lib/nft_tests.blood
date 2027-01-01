@@ -46,4 +46,7 @@ test "a gateway that turns visitors away is skipped" {
     assert p.image == "https://good.test/ipfs/cid/1.png"
     assert asked == ["https://blocked.test/ipfs/cid/1.json", "https://odd.test/ipfs/cid/1.json", "https://good.test/ipfs/cid/1.json"]
     assert l.reads() == .Ready
+    // Much later, nobody is asked again.
+    for _ in 0..9u64 { l.round += 1; let _ = l.piece_from("ipfs://cid/1.json", ["https://blocked.test", "https://odd.test", "https://good.test"]); tick(mut l); settle(mut l) }
+    for c in l.calls { assert c.via != "file" }
 }
