@@ -1,0 +1,77 @@
+/// Sign in with Ethereum, in one file.
+namespace signin
+
+fn chain() -> blood3.Chain { blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com") }
+
+/// On a real site, your server makes this up for each visit and remembers it.
+const NONCE: str = "replace1with2yours"
+
+struct Door { }
+
+impl blood3.Page for Door {
+    fn view(mut p: Door, mut link: blood3.Link) -> html.Html {
+        let body = match link.signature() {
+            .Waiting => html"<p>Confirm in your wallet</p>",
+            .Done { by, text, bytes } => html"""
+<p>Signed by $by.</p>
+<p>Send these to your server. Nobody is signed in until it has checked them.</p>
+<pre>$text</pre>
+<pre>${blood3.hex(bytes)}</pre>
+<button data-on="again">Start over</button>
+""",
+            .None => if link.account() is .None {
+                html.each(link.wallets(), { w => html"<button data-on='connect' data-value='${w.id}'>Connect ${w.name}</button>" })
+            } else {
+                html"<button data-on='sign'>Sign in</button>"
+            },
+        }
+        html"""
+<main>
+<h1>Sign in with Ethereum</h1>
+$body
+<p role="status">${link.why()}</p>
+</main>
+"""
+    }
+
+    fn on(mut p: Door, mut link: blood3.Link, event: blood3.Event) {
+        match event.name {
+            "connect" => link.connect(event.value),
+            "sign" => link.sign_in(blood3.SignIn { nonce: NONCE, statement: "Sign in to the example.", lasts: 600 }),
+            "again" => link.clear(),
+            _ => {},
+        }
+    }
+}
+
+const LOOK: str = """
+body { margin: 0; background: #fff; color: #111; font: 18px/1.5 Georgia, serif; }
+main { max-width: 38em; padding: 24px; overflow-wrap: anywhere; }
+h1 { font-size: 1em; }
+pre { white-space: pre-wrap; font-size: .8em; }
+button { font: inherit; min-height: 44px; padding: 0 14px; border: 1px solid; background: none; color: inherit; }
+"""
+
+// How the browser reaches the page. Every Blood3 page has these three.
+@export("blood3_open")
+pub fn open() -> u64 { blood3.open(Door { }, chain()) }
+
+@export("blood3_step")
+pub fn step(session: u64, message: [u8]) -> u32 { blood3.step<Door>(session, message) }
+
+@export("blood3_read")
+pub fn read(session: u64, mut out: [u8]) -> u32 { blood3.read<Door>(session, mut out) }
+
+/// Build the site into dist/ and serve it.
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood3.kit.Files } {
+        try {
+            blood3.kit.build(blood3.kit.Site {
+                entry: "signin.open", title: "Sign in", chain: chain(), css: LOOK,
+                body: blood3.first_view(Door { }, chain()),
+            })?
+            blood3.kit.serve()?
+            0
+        } catch { blood3.kit.Problem { msg } => { std.sys.Stdio.eprintln("signin: $msg"); 1 } }
+    }
+}

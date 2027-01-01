@@ -1,0 +1,8 @@
+/// Made with viem: the messages and hashes other tools agree on.
+namespace blood3
+
+const MESSAGE_HASH: str = "0x2c3853043ce0b8e6b08f21328b13e1f54e5a6c2e7571765e98368c0171f0b366"
+const PERMIT_HASH: str = "0x5ae0877fb2b26fbd8b8166e1aef7884e742fc66b3655adbdb66acd4aed3d4257"
+const ORDER_HASH: str = "0xc0ce1bed402be2571fb837b1b94e8b139ab8ed04f31972b35db8c2dce82dce5b"
+const SIGN_IN: str = "example.com wants you to sign in with your Ethereum account:\n0x70997970C51812dc3A010C7d01b50e0d17dc79C8\n\nSign in to see your drops.\n\nURI: https://example.com/\nVersion: 1\nChain ID: 1\nNonce: abcdef1234567890\nIssued At: 2027-01-01T18:00:00Z\nExpiration Time: 2027-01-01T19:00:00Z"
+const SIGN_IN_BARE: str = "example.com wants you to sign in with your Ethereum account:\n0x70997970C51812dc3A010C7d01b50e0d17dc79C8\n\n\nURI: https://example.com/\nVersion: 1\nChain ID: 1\nNonce: abcdef1234567890\nIssued At: 2027-01-01T18:00:00Z"

@@ -4,12 +4,12 @@
 
 **web3, but [Blood](https://github.com/anomalyco/blood). Typed contracts, browser wallets, and the page itself.**
 
-[Quick start](#quick-start) · [Make your own](#make-your-own) · [Typed contracts](#typed-contracts) · [The link](#the-link) · [Limits](#limits) · [Credits](#credits)
+[Quick start](#quick-start) · [Make your own](#make-your-own) · [Typed contracts](#typed-contracts) · [The link](#the-link) · [Signing](#signing) · [Limits](#limits) · [Credits](#credits)
 
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.1.0`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -30,6 +30,7 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **Contracts with types.** One command turns an ABI into Blood functions, structs, events and errors. A wrong argument, or coins sent to a function that can't take them, doesn't compile.
 - **Reads that look after themselves.** Ask for a value where you show it. Blood3 batches the questions, remembers the answers and refreshes them.
 - **A rehearsal before every transaction.** It runs against the chain first. If it would fail, the wallet never opens and you get the contract's own error.
+- **Signing.** Messages, Sign in with Ethereum, and typed data such as gasless token approvals.
 - **Any browser wallet.** It finds wallets through EIP-6963 and can switch or add the network.
 - **The page in Blood.** You write no JavaScript files. Blood3 brings one script of about 120 lines, because browsers only let JavaScript talk to wallets.
 - **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
@@ -140,8 +141,11 @@ Your page gets a `Link` in `view` and `on`.
 | `account()`, `on_right_chain()`, `switch_chain()` | |
 | `send(write)` | Rehearse, open the wallet, wait for the network |
 | `tx()` | `None`, `Checking`, `Signing`, `Sent` or `Done` with its events |
+| `sign(text)`, `sign_in(...)`, `sign_typed(...)` | Ask for a signature. Free, and nothing is sent |
+| `signature()` | `None`, `Waiting`, or `Done` with who signed, what, and the bytes |
 | `failure()`, `why()` | What went wrong, as a value or in words |
-| `clear()` | Put a finished transaction away |
+| `clear()` | Put a finished transaction or signature away |
+| `time()` | The visitor's clock, in seconds |
 
 In your HTML, these attributes call `on`:
 
@@ -153,6 +157,31 @@ In your HTML, these attributes call `on`:
 | `data-forget` | On a disconnect button, so the wallet isn't offered again on the next visit |
 
 `html"..."` is Blood's own. It escapes everything you put in it, so a token or wallet name can't become markup.
+
+## Signing
+
+**Sign in with Ethereum.** Blood3 writes the standard message, with your site's real address in it:
+
+```blood
+link.sign_in(blood3.SignIn { nonce, statement: "Sign in to see your drops.", lasts: 600 })
+```
+
+Then send `text` and `bytes` from `signature()` to your server. The page can't decide who is signed in, so your server has to check four things: the signature matches the address, the nonce is one it just gave out, the site is yours, and it hasn't expired. Most languages have a library for this. In Blood, `blood3.message_digest(text)` gives the hash, and Blood's `secp256k1` package recovers the signer. [`examples/signin`](examples/signin/signin.blood) is the page side.
+
+**Approve a token without a transaction.** For tokens with `permit` (EIP-2612):
+
+```blood
+link.sign_typed(blood3.permit(token, "Coin", "1", chain_id, owner, spender, amount, nonce, deadline))
+
+// later, from anyone's wallet
+if blood3.split_signature(bytes) is .Some(p) {
+    link.send(coin.permit(owner, spender, amount, uint.U256.from_u64(deadline), p.v, p.r, p.s))
+}
+```
+
+`nonce` comes from the token's `nonces(owner)`. Treat a signed permit like a payment: whoever holds it can use it.
+
+**Anything else typed.** Build a `blood3.Typed` with a `Domain`, its `Shape`s and a message. Nested structs and lists work, and values that don't fit are refused before the wallet opens.
 
 ### Any chain
 
@@ -182,14 +211,15 @@ assert s.html().contains("0x7099...79C8")
 | `kit/` | Builds and serves the site. `host.blood` holds the one script |
 | `binder/` | The command that turns an ABI into Blood |
 | `examples/tip/` | A page in one file |
+| `examples/signin/` | Sign in with Ethereum |
 | `zoo/` | A contract full of awkward types, for the tests |
 
-Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `cast`, and decode answers, events and errors recorded from a local chain.
+Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `cast`, decode answers, events and errors recorded from a local chain, and compare signed messages with viem.
 
 ## Limits
 
 - **No WalletConnect.** On a phone, people open the page in their wallet app's own browser.
-- **Not built yet:** message signing, past events, ENS names and fee controls.
+- **Not built yet:** past events, ENS names and fee controls.
 - **One chain and one open transaction** per page. It doesn't follow a transaction you speed up in your wallet.
 - **The page trusts your RPC** for what it shows. Its address is visible to visitors, so restrict the key to your domain.
 - **Size.** The tip jar is about 200 KB of WebAssembly before compression.
@@ -201,7 +231,7 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 - **[Blood](https://github.com/anomalyco/blood)** by Anomaly (MIT). Blood3 depends on its `html`, `http` and `uint` packages.
 - **[viem](https://viem.sh), [wagmi](https://wagmi.sh) and [TypeChain](https://github.com/dethcrypto/TypeChain)**, for the ideas behind typed contracts and self-refreshing reads.
 - **[OpenZeppelin](https://github.com/OpenZeppelin/openzeppelin-contracts)**, whose Merkle proof format the allowlists follow.
-- **[Foundry](https://getfoundry.sh)**, which made the test data.
+- **[Foundry](https://getfoundry.sh)** and viem, which made the test data.
 - The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts) (SIL Open Font License).
 
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.

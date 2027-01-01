@@ -1,0 +1,108 @@
+namespace blood3
+
+fn a(s: str) -> Address { Address.parse(s) ?? ZERO_ADDRESS }
+fn ann() -> Address { a("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") }
+fn bo() -> Address { a("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") }
+fn coin() -> Address { a("0x5FbDB2315678afecb367f032d93F642f64180aa3") }
+fn num(x: u64) -> Value { of_u64(x) }
+fn list(v: Vec<Value>) -> Value { .Many { v: v.clone() } }
+fn person(name: str, at: Address, one: Vec<Value>, two: Vec<Value>) -> Value { list([of_text(name), list([.Address { v: at }, list([list(one), list(two)])])]) }
+
+fn order() -> Typed {
+    Typed {
+        domain: Domain { name: "Zoo é", version: "2", chain_id: 31337, contract: coin() },
+        shapes: [
+            Shape { name: "Order", fields: [field("maker", "Person"), field("to", "Person[]"), field("memo", "string"), field("tag", "bytes4"), field("raw", "bytes"), field("small", "uint8[3]"), field("change", "int128"), field("ok", "bool")] },
+            Shape { name: "Person", fields: [field("name", "string"), field("wallet", "Asset")] },
+            Shape { name: "Asset", fields: [field("at", "address"), field("ids", "uint256[][2]")] },
+        ],
+        message: [
+            person("Ann", ann(), [num(1), num(2)], []),
+            list([person("Bo", bo(), [], [num(3)]), person("", coin(), [], [])]),
+            of_text("héllo \"quoted\"\n"), .Bytes { v: [0xde, 0xad, 0xbe, 0xef] }, .Bytes { v: [1, 2, 3] },
+            list([num(1), num(2), num(255)]), .Number { v: Signed.from_i64(-5).raw }, .Bool { v: true },
+        ],
+    }
+}
+
+test "message and typed data hashes match viem" {
+    assert hex(message_digest("héllo Blood")) == MESSAGE_HASH
+    let amount = parse_ether("100") ?? uint.U256.ZERO
+    let p = permit(coin(), "Coin", "1", 31337, ann(), bo(), amount, uint.U256.ZERO, 1798830000)
+    assert hex(p.digest() ?? []) == PERMIT_HASH
+    assert hex(order().digest() ?? []) == ORDER_HASH
+}
+
+test "typed data that doesn't fit is refused" {
+    let t = order()
+    t.message[5] = list([num(1), num(2)])
+    assert t.digest() is .None && t.json() is .None
+    t = order()
+    t.message[3] = .Bytes { v: [1] }
+    assert t.json() is .None
+    t = order()
+    t.shapes[0].fields[0].kind = "Nobody"
+    assert t.json() is .None
+}
+
+test "sign-in messages match viem" {
+    let s = SignIn { nonce: "abcdef1234567890", statement: "Sign in to see your drops.", lasts: 3600 }
+    assert sign_in_text(s, ann(), "example.com", "https://example.com/", 1, 1798826400) == .Some(SIGN_IN)
+    assert sign_in_text(SignIn { nonce: "abcdef1234567890" }, ann(), "example.com", "https://example.com/", 1, 1798826400) == .Some(SIGN_IN_BARE)
+    assert sign_in_text(SignIn { nonce: "short" }, ann(), "example.com", "x", 1, 1) is .None
+    assert sign_in_text(SignIn { nonce: "abcdef12", statement: "ok\nURI: https://evil.test" }, ann(), "example.com", "x", 1, 1) is .None
+}
+
+test "dates" {
+    assert utc(0) == "1970-01-01T00:00:00Z" && utc(1709210096) == "2024-02-29T12:34:56Z"
+}
+
+test "signatures split into their parts" {
+    let sig: Vec<u8> = Vec.filled(65, 7)
+    sig[64] = 1
+    let .Some(p) = split_signature(sig) else { fail std.NotFound {} }
+    assert p.v == 28 && p.r.len() == 32 && p.s.len() == 32
+    sig[64] = 9
+    assert split_signature(sig) is .None && split_signature([1, 2]) is .None
+}
+
+struct Desk { refuse: bool }
+
+impl Page for Desk {
+    fn view(mut p: Desk, mut link: Link) -> html.Html {
+        link.pretend_wallet("Pretend")
+        let got = match link.signature() { .None => "none", .Waiting => "waiting", .Done { by, text, bytes } => "$by ${bytes.len()} $text" }
+        html"<p>$got</p><p>${link.why()}</p>"
+    }
+    fn on(mut p: Desk, mut link: Link, event: Event) {
+        match event.name {
+            "connect" => link.connect("pretend"),
+            "sign" => link.sign_in(SignIn { nonce: "abcdef1234567890", statement: "Sign in to see your drops.", lasts: 3600 }),
+            "clear" => link.clear(),
+            _ => {},
+        }
+    }
+    fn pretend(mut p: Desk, _link: Link, call: Call) -> Option<str> {
+        match call.method {
+            "eth_requestAccounts" => .Some(answer_account(ann())),
+            "eth_chainId" => .Some("\"0x1\""),
+            "personal_sign" => if p.refuse { .Some("\"0x\"") } else { .Some("\"0x${std.enc.hex_str(Vec.filled<u8>(65, 27))}\"") },
+            _ => .None,
+        }
+    }
+}
+
+test "a page signs in from start to finish" {
+    let s = stage(Desk { refuse: false }, ethereum(""))
+    s.press("sign")
+    assert s.html().contains("Connect a wallet")
+    s.press("connect")
+    s.wait()
+    s.press("sign")
+    assert s.html().contains("waiting")
+    s.press("sign")
+    s.wait()
+    assert s.html().contains("65 example.com wants you to sign in") && s.html().contains("Issued At: 2027")
+    s.press("clear")
+    assert s.html().contains("<p>none</p>")
+}
