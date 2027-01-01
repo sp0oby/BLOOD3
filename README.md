@@ -315,7 +315,7 @@ Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `
 ## Limits
 
 - **One open transaction** at a time. If someone speeds one up or cancels it in their wallet, the page says it was replaced but doesn't follow the new one.
-- **WalletConnect** is tested against an older release of their wallet library and a stand-in for their relay. Try it with real phones before you launch. Wallets may say they can't verify your site, because Blood3 doesn't use WalletConnect's Verify service.
+- **WalletConnect** has connected a real phone through their own relay, and is tested against an older release of their wallet library. Try it with the wallets your people use before you launch. Wallets may say they can't verify your site, because Blood3 doesn't use WalletConnect's Verify service.
 - **ENS names** have to be plain letters, digits, `-` and `_`. Names with other characters, or records kept off chain, show as the address.
 - **The page trusts your RPCs** for what it shows. Its address is visible to visitors, so restrict the key to your domain.
 - **Size.** The tip jar is about 200 KB of WebAssembly, 85 KB compressed.
