@@ -73,12 +73,12 @@ and check your work with `blood check` and `blood test`.
 <details>
 <summary><b>Use it from another repo</b></summary>
 
-Put this in your `package.blood` and run `blood pkg lock`. To use your fork instead, tag it and change the address:
+Put this in your `package.blood` and run `blood pkg lock`. To use your fork instead, change the address and the commit:
 
 ```blood
 deps: [
-    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", tag: "v0.1.0", path: "lib" } },
-    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", tag: "v0.1.0", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
+    Dep { name: "blood3", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "931a04897413be3ed2d1140d0bb6e67b844b6738", path: "lib" } },
+    Dep { name: "blood3.kit", source: .Git { url: "https://github.com/sp0oby/BLOOD3.git", rev: "931a04897413be3ed2d1140d0bb6e67b844b6738", path: "kit" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] },
     Dep { name: "html", source: .Blood },
     Dep { name: "uint", source: .Blood },
 ]
