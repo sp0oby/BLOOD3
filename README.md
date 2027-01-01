@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.3.0`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.3.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -205,6 +205,8 @@ if link.pairing() is .Some(phone) {
 }
 ```
 
+Tell people to scan that code with the scanner inside their wallet app. A phone's own camera opens whichever app claimed WalletConnect links first. For the camera, show `a.picture()` instead, a code that opens one particular app.
+
 After that, everything works as it does with a browser wallet. When something needs confirming, `link.phone_app()` gives you a link to the wallet's app. The connection survives a refresh, and its keys stay in the visitor's browser. Pages that don't use WalletConnect don't carry its code.
 
 ## Names, fees and other chains
@@ -314,6 +316,10 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
 
 ## Changelog
+
+**0.3.1**
+
+- `App.picture`, a code that opens one particular wallet app from a phone's camera.
 
 **0.3.0**
 
