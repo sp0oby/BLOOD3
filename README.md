@@ -40,6 +40,18 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
 - **No keys.** The wallet does all the signing.
 
+## The kit
+
+| | |
+| --- | --- |
+| [BloodLips](https://github.com/sp0oby/BLOODLIPS) | Turns your layers into the collection: images, metadata, rarity |
+| [BloodMint](https://github.com/sp0oby/BLOODMINT) | The contract, and the page people mint from |
+| **Blood3** (this one) | The library underneath, for building any other page that talks to a chain |
+
+To launch an NFT collection you only need the first two: BloodMint carries its own copy of this library.
+
+You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+
 ## Quick start
 
 1. Install Clang and `wasm-ld`, then Blood `0.0.30`:
@@ -76,7 +88,7 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 Or paste this into your coding agent:
 
 ```text
-Read README.md and examples/tip/tip.blood in this repo. Copy the example to examples/yours and turn it
+Read AGENTS.md, README.md and examples/tip/tip.blood in this repo. Copy the example to examples/yours and turn it
 into a page for my contract. Its ABI is in PATH. Make the typed contract with binder.main first,
 and check your work with `blood check` and `blood test`.
 ```
@@ -320,6 +332,7 @@ Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an eth
 **0.3.3**
 
 - Once one IPFS gateway has delivered, the others aren't asked again.
+- `AGENTS.md`, for coding agents.
 
 **0.3.2**
 
