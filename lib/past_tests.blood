@@ -1,0 +1,138 @@
+namespace blood3
+
+fn test_chain() -> Chain { Chain { id: 1, name: "T", rpc: "https://a.test" } }
+fn bytes32(n: u64) -> Vec<u8> { let out: Option<Vec<u8>> = try encode([.Uint { bits: 256 }], [of_u64(n)]); out ?? [] }
+fn whole(move l: Log) -> Option<u64> { .Some(l.topics.len()) }
+fn ping() -> Search<u64> { Search { at: ZERO_ADDRESS, topics: [.Some(topic("Ping(uint256)")), .None], read: whole } }
+
+/// A stand-in RPC with an event every hundred blocks, which refuses wide searches.
+fn rpc_says(c: Call, head: u64, widest: u64) -> str {
+    if c.method == "eth_blockNumber" { return "{\"id\":${c.id},\"result\":\"${quantity(uint.U256.from_u64(head))}\"}" }
+    let v: Option<std.json.Value> = try std.json.Value.parse(c.params)
+    let from: u64 = 0
+    let to: u64 = 0
+    if v is .Some(p) {
+        let one = p.at_view(0)
+        if one is .Some(f) {
+            from = (parse_quantity(text_at(f, "fromBlock")) ?? uint.U256.ZERO).to_u64_saturating()
+            to = (parse_quantity(text_at(f, "toBlock")) ?? uint.U256.ZERO).to_u64_saturating()
+        }
+    }
+    if to - from + 1 > widest { return "{\"id\":${c.id},\"error\":{\"code\":-32000,\"message\":\"range too wide\"}}" }
+    let all: Vec<str> = []
+    for b in from..to + 1 { if b % 100 == 0 { all.push("{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"${hex(topic("Ping(uint256)"))}\",\"${hex(bytes32(b))}\"],\"data\":\"0x\",\"blockNumber\":\"${quantity(uint.U256.from_u64(b))}\",\"transactionHash\":\"0xaa\"}") } }
+    "{\"id\":${c.id},\"result\":[${std.text.join(all, ",")}]}"
+}
+
+/// One round: draw, then answer everything.
+fn round(mut l: Link, head: u64, widest: u64, since: Since) -> Past<u64> {
+    let calls = l.calls.clone()
+    l.calls = []
+    l.round += 1
+    for c in calls {
+        let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[${rpc_says(c, head, widest)}]}")
+        if m is .Some(v) { let _ = take(mut l, v) }
+    }
+    let out = l.past(ping(), since)
+    settle(mut l)
+    out
+}
+
+test "past events, from an RPC that refuses wide searches" {
+    let l = Link.new(test_chain())
+    let p = round(mut l, 100_000, 1000, .Block { n: 50 })
+    assert !p.complete && p.found.is_empty()
+    let turns: u64 = 0
+    while !p.complete && turns < 400 { p = round(mut l, 100_000, 1000, .Block { n: 50 }); turns += 1 }
+    assert p.complete && !p.stuck
+    // Blocks 100 to 100,000, each once.
+    assert p.found.len() == 1000
+    assert p.found[0].block == 100 && p.found[999].block == 100_000
+    // A new block brings its event, and looking again doesn't count anything twice.
+    refresh(mut l)
+    for _ in 0..4u64 { p = round(mut l, 100_100, 1000, .Block { n: 50 }) }
+    assert p.found.len() == 1001 && p.found[1000].block == 100_100
+}
+
+test "a search that only wants recent blocks" {
+    let l = Link.new(test_chain())
+    let p = round(mut l, 100_000, 100_000, .Last { blocks: 250 })
+    for _ in 0..4u64 { p = round(mut l, 100_000, 100_000, .Last { blocks: 250 }) }
+    assert p.complete && p.found.len() == 3 && p.found[0].block == 99_800
+}
+
+test "an RPC that refuses everything gets left alone for a while" {
+    let l = Link.new(test_chain())
+    let p = round(mut l, 5000, 0, .Block { n: 0 })
+    for _ in 0..40u64 { p = round(mut l, 5000, 0, .Block { n: 0 }) }
+    assert p.stuck && !p.complete && l.calls.is_empty()
+    assert l.reads() == .Ready
+}
+
+test "ENS names" {
+    assert hex(namehash("vitalik.eth")) == "0xee6c4522aab0003e8d14cd40a6af439055fd2577951148c14b6cea9a53475835"
+    assert hex(namehash("")) == hex(bytes32(0))
+    for bad in ["", "eth", ".eth", "a..eth", "vitalik.eth.", "VITALIK.eth", "vit\u{430}lik.eth", "a b.eth"] { assert !is_plain_name(bad) }
+    let l = Link.new(test_chain())
+    assert l.address_of("Vitalik.eth", test_chain()) == .Looking
+    assert l.address_of("nope", test_chain()) == .Missing
+}
+
+test "fees are asked for only when you set them" {
+    let l = Link.new(test_chain())
+    let w = transfer(ZERO_ADDRESS, uint.U256.from_u64(1))
+    assert !form_of(l, w, ZERO_ADDRESS, true).contains("gas")
+    let set = form_of(l, w.gas(21000).fees(uint.U256.from_u64(255), uint.U256.from_u64(1)), ZERO_ADDRESS, true)
+    assert set.contains("\"gas\":\"0x5208\",\"maxFeePerGas\":\"0xff\",\"maxPriorityFeePerGas\":\"0x1\"")
+}
+
+test "a transaction that was sped up in the wallet doesn't wait forever" {
+    let l = Link.new(test_chain())
+    l.now = .Sent { hash: "0xaa", ticks: 0 }
+    l.who = .Some(ZERO_ADDRESS)
+    for _ in 0..9u64 {
+        tick(mut l)
+        for c in l.calls.clone() {
+            let say = match c.method {
+                "eth_getTransactionByHash" => "{\"nonce\":\"0x5\",\"from\":\"${ZERO_ADDRESS.lower()}\"}",
+                "eth_getTransactionCount" => "\"0x6\"",
+                _ => "null",
+            }
+            let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":$say}]}")
+            if m is .Some(v) { let _ = take(mut l, v) }
+        }
+        l.calls = []
+    }
+    assert l.tx() == .None && l.failure() == .Some(.Replaced)
+}
+
+// Made with viem.
+const RESOLVE_CALL: str = "0xa1472844000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000d07766974616c696b03657468000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000243b3b57deee6c4522aab0003e8d14cd40a6af439055fd2577951148c14b6cea9a5347583500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000014782d62617463682d676174657761793a74727565000000000000000000000000"
+const REVERSE_CALL: str = "0xb7d6ca640000000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000003c00000000000000000000000000000000000000000000000000000000000000a0000000000000000000000000000000000000000000000000000000000000001470997970c51812dc3a010c7d01b50e0d17dc79c8000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000014782d62617463682d676174657761793a74727565000000000000000000000000"
+const RESOLVE_ANSWER: str = "0x000000000000000000000000000000000000000000000000000000000000004000000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8000000000000000000000000000000000000000000000000000000000000002000000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8"
+const REVERSE_ANSWER: str = "0x000000000000000000000000000000000000000000000000000000000000006000000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c800000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8000000000000000000000000000000000000000000000000000000000000000b766974616c696b2e657468000000000000000000000000000000000000000000"
+
+/// Ask for a name until nothing more goes out. `points` is what the name resolves to.
+fn look_up(points: str) -> Option<str> {
+    let l = Link.new(test_chain())
+    let me = Address.parse("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") ?? ZERO_ADDRESS
+    let out: Option<str> = .None
+    for _ in 0..5u64 {
+        l.round += 1
+        out = l.name_of(me, test_chain())
+        settle(mut l)
+        for c in l.calls.clone() {
+            let say = if c.params.contains(REVERSE_CALL) { REVERSE_ANSWER.clone() } else if c.params.contains(RESOLVE_CALL) { points.clone() } else { "0x" }
+            let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":\"$say\"}]}")
+            if m is .Some(v) { let _ = take(mut l, v) }
+        }
+        l.calls = []
+    }
+    out
+}
+
+test "a name only counts when it points back" {
+    assert look_up(RESOLVE_ANSWER) == .Some("vitalik.eth")
+    assert look_up(RESOLVE_ANSWER.replace("70997970", "80997970")) == .None
+    assert look_up("0x") == .None
+}

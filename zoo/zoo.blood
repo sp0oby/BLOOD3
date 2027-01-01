@@ -267,6 +267,16 @@ fn take_named_event(log: blood3.Log) -> Named fails { blood3.BadData } {
     Named { name_hash, ok }
 }
 
+fn read_named_event(move log: blood3.Log) -> Option<Named> {
+    let one: Option<Named> = try take_named_event(log)
+    one
+}
+
+/// Past `Named` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.named_search(c: Contract) -> blood3.Search<Named> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("Named(string,bool)")), .None], read: read_named_event }
+}
+
 /// Every `Named` event this contract left in `logs`.
 pub fn Contract.named_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Named> {
     let out: Vec<Named> = []
@@ -295,6 +305,16 @@ fn take_placed_event(log: blood3.Log) -> Placed fails { blood3.BadData } {
     let memo = blood3.as_text(all[0])?
     let order = Order.from_value(all[1])?
     Placed { who, id, memo, order }
+}
+
+fn read_placed_event(move log: blood3.Log) -> Option<Placed> {
+    let one: Option<Placed> = try take_placed_event(log)
+    one
+}
+
+/// Past `Placed` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.placed_search(c: Contract, who: Option<blood3.Address>, id: Option<uint.U256>) -> blood3.Search<Placed> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("Placed(address,uint256,string,(address,(int128,uint64)[],string,bytes4))")), if who is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if id is .Some(x) { blood3.topic_of(.Uint { bits: 256 }, blood3.Value.Number { v: x }) } else { .None }], read: read_placed_event }
 }
 
 /// Every `Placed` event this contract left in `logs`.

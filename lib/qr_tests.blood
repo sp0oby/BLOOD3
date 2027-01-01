@@ -1,0 +1,13 @@
+namespace blood3
+
+/// Printed for a real QR reader to check, in the browser tests.
+test "QR codes fit every length up to the limit" {
+    for n in [1u64, 14, 15, 42, 180, 181, 213, 214, 412] {
+        let s = ""
+        for _ in 0..n { s.push("a") }
+        assert qr(s) is .Some(_)
+    }
+    let s = ""
+    for _ in 0..413u64 { s.push("a") }
+    assert qr(s) is .None
+}

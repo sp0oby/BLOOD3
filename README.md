@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.2.1`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.3.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -32,8 +32,11 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 - **A rehearsal before every transaction.** It runs against the chain first. If it would fail, the wallet never opens and you get the contract's own error.
 - **Signing.** Messages, Sign in with Ethereum, and typed data such as gasless token approvals.
 - **NFTs.** Turn a `tokenURI` into a name, a picture and traits, from IPFS, the web or fully on chain.
+- **Past events.** Search a contract's history and keep up with new blocks, whatever range your RPC allows.
 - **Any browser wallet.** It finds wallets through EIP-6963 and can switch or add the network.
-- **The page in Blood.** You write no JavaScript files. Blood3 brings one script of about 120 lines, because browsers only let JavaScript talk to wallets.
+- **Wallets on a phone.** WalletConnect, written in Blood down to the encryption and the QR code.
+- **ENS names, fees and several chains.** Show a name instead of an address, say what a transaction will cost, and read from more than one network.
+- **The page in Blood.** You write no JavaScript files. Blood3 brings one script of about 150 lines, because browsers only let JavaScript talk to wallets.
 - **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
 - **No keys.** The wallet does all the signing.
 
@@ -142,10 +145,16 @@ Your page gets a `Link` in `view` and `on`.
 | | |
 | --- | --- |
 | `get(read)`, `balance(address)`, `file(name)` | An answer, or `None` until it arrives |
+| `past(search, since)` | Events that already happened, and new ones |
+| `name_of(address, chain)`, `address_of(name, chain)` | ENS |
+| `fee(write)` | About what the network will charge |
 | `reads()` | `Loading`, `Ready`, `Unreachable` or `WrongContract` |
 | `retry()` | Ask everything again |
 | `wallets()`, `connect(id)`, `disconnect()` | |
 | `account()`, `on_right_chain()`, `switch_chain()` | |
+| `pairing()`, `phone_app()`, `cancel()` | Connecting a wallet on a phone |
+| `chain()`, `use_chain(chain)` | The network the page is on, and moving it to another |
+| `get_on`, `balance_on`, `past_on` | The same questions, to another network |
 | `send(write)` | Rehearse, open the wallet, wait for the network |
 | `tx()` | `None`, `Checking`, `Signing`, `Sent` or `Done` with its events |
 | `sign(text)`, `sign_in(...)`, `sign_typed(...)` | Ask for a signature. Free, and nothing is sent |
@@ -164,6 +173,55 @@ In your HTML, these attributes call `on`:
 | `data-forget` | On a disconnect button, so the wallet isn't offered again on the next visit |
 
 `html"..."` is Blood's own. It escapes everything you put in it, so a token or wallet name can't become markup.
+
+## Past events
+
+The ABI command makes a search for every event. Pass `.None` for a value that can be anything:
+
+```blood
+let sales = link.past(store.bought_search(.None, .Some(me)), .Block { n: 19_000_000 })
+
+html.each(sales.found, { s => html"<li>${s.event.item} in block ${"${s.block}"}</li>" })
+```
+
+Start from the block the contract was deployed in, or use `.Last { blocks: 5000 }`. `found` fills up as it searches, oldest first, and `complete` is true once it has caught up. RPCs limit how many blocks they'll search at once, so Blood3 asks in stretches and shrinks them when it's refused. A short range is still much faster.
+
+## Phone wallets
+
+Get a free project ID from [dashboard.walletconnect.com](https://dashboard.walletconnect.com) and allow only your own domain there. Then add this to your page:
+
+```blood
+fn walletconnect(p: Shop) -> Option<blood3.WalletConnect> {
+    .Some(blood3.WalletConnect { project: "your project ID", name: "Shop" })
+}
+```
+
+and `allow: [blood3.RELAY]` to your site. WalletConnect joins the list in `link.wallets()`. While it's connecting, show the code:
+
+```blood
+if link.pairing() is .Some(phone) {
+    phone.picture()                                     // a QR code
+    html.each(phone.apps(), { a => a.anchor() })        // links, for someone already on their phone
+}
+```
+
+After that, everything works as it does with a browser wallet. When something needs confirming, `link.phone_app()` gives you a link to the wallet's app. The connection survives a refresh, and its keys stay in the visitor's browser. Pages that don't use WalletConnect don't carry its code.
+
+## Names, fees and other chains
+
+```blood
+link.name_of(account, mainnet)           // Some("vitalik.eth"), only if the name points back
+link.address_of("vitalik.eth", mainnet)  // Looking, Found or Missing
+
+link.fee(store.buy(item).paying(wei))    // in wei, on top of the price
+store.rename(item, "Mug").gas(90_000)    // your own gas limit
+store.rename(item, "Mug").fees(most, tip)
+
+link.get_on(base, store.stock(item))     // read from another network
+link.use_chain(base)                     // move the whole page there
+```
+
+`mainnet` and `base` are `blood3.Chain` values. List any chain besides your main one in the site's `chains`, so the page is allowed to contact it. Names go through ENS's Universal Resolver, which covers ENSv2. Wallets pick good fees by themselves, so only set them if you have a reason.
 
 ## Signing
 
@@ -233,15 +291,15 @@ assert s.html().contains("0x7099...79C8")
 | `examples/signin/` | Sign in with Ethereum |
 | `zoo/` | A contract full of awkward types, for the tests |
 
-Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `cast`, decode answers, events and errors recorded from a local chain, and compare signed messages with viem.
+Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `cast`, decode answers, events and errors recorded from a local chain, and compare signed messages and ENS lookups with viem.
 
 ## Limits
 
-- **No WalletConnect.** On a phone, people open the page in their wallet app's own browser.
-- **Not built yet:** past events, ENS names and fee controls.
-- **One chain and one open transaction** per page. It doesn't follow a transaction you speed up in your wallet.
+- **One open transaction** at a time. If someone speeds one up or cancels it in their wallet, the page says it was replaced but doesn't follow the new one.
+- **WalletConnect** is tested against an older release of their wallet library and a stand-in for their relay. Try it with real phones before you launch. Wallets may say they can't verify your site, because Blood3 doesn't use WalletConnect's Verify service.
+- **ENS names** have to be plain letters, digits, `-` and `_`. Names with other characters, or records kept off chain, show as the address.
 - **The page trusts your RPC** for what it shows. Its address is visible to visitors, so restrict the key to your domain.
-- **Size.** The tip jar is about 200 KB of WebAssembly before compression.
+- **Size.** The tip jar is about 200 KB of WebAssembly, 85 KB compressed.
 
 ## Credits
 
@@ -254,6 +312,29 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 - The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts) (SIL Open Font License).
 
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
+
+## Changelog
+
+**0.3.0**
+
+- Past events with `Link.past`, and a generated search for every event. Make your typed contracts again to get them.
+- WalletConnect, with a QR code and links for phones.
+- ENS names, network fees, gas settings, and reading from several chains.
+- A transaction that's sped up or cancelled in the wallet no longer leaves the page waiting.
+- Smaller pages.
+
+**0.2.1**
+
+- NFT names, pictures and traits with `Link.piece`.
+- Wallet logos show up. They were blocked before.
+
+**0.2.0**
+
+- Messages, Sign in with Ethereum, and typed data such as token permits.
+
+**0.1.0**
+
+- First release: typed contracts from an ABI, reads, transactions, browser wallets and pages.
 
 ## License
 
