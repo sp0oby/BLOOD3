@@ -25,3 +25,25 @@ test "hostile metadata stays inert" {
     let shown = p.picture().into_str()
     assert !shown.contains("javascript") && !shown.contains("<b>")
 }
+
+test "a gateway that turns visitors away is skipped" {
+    let l = Link.new(Chain { id: 1, name: "T", rpc: "https://a.test" })
+    let asked: Vec<str> = []
+    let got: Option<Piece> = .None
+    for _ in 0..8u64 {
+        l.round += 1
+        got = l.piece_from("ipfs://cid/1.json", ["https://blocked.test", "https://odd.test", "https://good.test", "https://spare.test"])
+        settle(mut l)
+        for c in l.calls.clone() {
+            asked.push(c.method.clone())
+            let say = if c.method.contains("good") { "\"result\":${std.json.encode<str>("{\"name\":\"One\",\"image\":\"ipfs://cid/1.png\"}")}" } else if c.method.contains("odd") { "\"result\":\"<html>Just a moment\"" } else { "\"error\":{\"code\":0,\"message\":\"no\"}" }
+            let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},$say}]}")
+            if m is .Some(v) { let _ = take(mut l, v) }
+        }
+        l.calls = []
+    }
+    let .Some(p) = got else { assert false; return }
+    assert p.image == "https://good.test/ipfs/cid/1.png"
+    assert asked == ["https://blocked.test/ipfs/cid/1.json", "https://odd.test/ipfs/cid/1.json", "https://good.test/ipfs/cid/1.json"]
+    assert l.reads() == .Ready
+}

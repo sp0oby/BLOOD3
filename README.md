@@ -9,7 +9,7 @@
 </div>
 
 > [!WARNING]
-> **Blood3 is early (`0.3.1`) and will change, with no backward compatibility before `1.0`.**
+> **Blood3 is early (`0.3.2`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha. It isn't audited. Try everything on a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain.
@@ -258,7 +258,7 @@ if link.get(nft.token_uri(id)) is .Some(uri) && link.piece(uri, "https://ipfs.io
 }
 ```
 
-`piece.traits` is a list of `kind` and `value`. The page may only load from places you name, so add the gateway to your site: `allow: ["https://ipfs.io"]`.
+`piece.traits` is a list of `kind` and `value`. The page may only load from places you name, so add the gateway to your site: `allow: ["https://ipfs.io"]`. Public gateways can be slow or turn visitors away, so `link.piece_from(uri, [...])` takes a list and moves on when one fails.
 
 Metadata and wallet logos come from strangers. Blood3 shows both as inert pictures, and `wallet.logo()` is `None` when a wallet doesn't send a usable one.
 
@@ -316,6 +316,10 @@ Blood3 contains no code copied from other Blood projects. It's built with and sh
 Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an ethers-style library for Blood that handles keys and signing, for programs rather than web pages.
 
 ## Changelog
+
+**0.3.2**
+
+- `Link.piece_from` tries several IPFS gateways in turn.
 
 **0.3.1**
 
