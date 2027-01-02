@@ -10,7 +10,7 @@
 
 > [!WARNING]
 > **Blood3 is early (`0.6.0`) and will change, with no backward compatibility before `1.0`.**
-> It targets Blood `0.0.30`, which is pre-alpha. No professional has audited it: see [Security](#security). Try everything on a testnet first.
+> It targets Blood `0.0.30`, which is pre-alpha. It hasn't had a professional audit. Use a testnet first.
 
 Blood3 does for Blood what viem and wagmi do for TypeScript. You write one Blood file, and it compiles to a static site that talks to any EVM chain. The same contracts work in scripts, bots and servers.
 
@@ -27,24 +27,18 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 
 ## What's inside
 
-- **Contracts with types.** One command turns an ABI into Blood functions, structs, events and errors. A wrong argument, or coins sent to a function that can't take them, doesn't compile.
-- **A connect button.** Wallets, phones, networks, ENS name, balance and sign-in, in your own colors. One line to add.
-- **Tokens and 38 networks, ready made.** ERC-20, ERC-721 and ERC-1155 without an ABI, and chains by name.
-- **Reads that look after themselves.** Ask for a value where you show it. Blood3 groups the questions through Multicall3, remembers the answers and refreshes them.
-- **A rehearsal before every transaction.** It runs against the chain first. If it would fail, the wallet never opens and you get the contract's own error.
-- **Several transactions at once.** Each has its own state. If someone speeds one up or cancels it in their wallet, the page follows.
-- **Signing.** Messages, Sign in with Ethereum, and typed data such as gasless token approvals.
-- **NFTs.** Turn a `tokenURI` into a name, a picture, traits and video, from IPFS, the web or fully on chain. ERC-721 and ERC-1155.
-- **Backup RPCs.** When one stops answering, everything moves to the next, even halfway through a transaction.
-- **Past events.** Search a contract's history and keep up with new blocks, whatever range your RPC allows.
-- **Any browser wallet.** It finds wallets through EIP-6963 and can switch or add the network.
-- **Wallets on a phone.** WalletConnect, written in Blood down to the encryption and the QR code.
-- **ENS names, fees and several chains.** Show a name instead of an address, say what a transaction will cost, and read from more than one network.
-- **The page in Blood.** You write no JavaScript files. Blood3 brings one script of about 150 lines, because browsers only let JavaScript talk to wallets.
-- **Scripts and servers.** Read, watch, send and check sign-ins from a program, with no browser.
-- **Tests without a browser.** Give a page pretend answers and press its buttons from a Blood test.
-- **No keys in pages.** The wallet does all the signing. Programs can sign with a key of their own through a separate package, which refuses to compile into a page.
-- **No C libraries.** Even the signature math is Blood, so there's nothing else to install.
+- **Typed contracts** from an ABI. Wrong arguments don't compile.
+- **A connect button** with browser wallets, WalletConnect, networks, ENS and sign-in.
+- **ERC-20, ERC-721 and ERC-1155**, and 40 networks by name.
+- **Reads** grouped through Multicall3, cached and refreshed.
+- **Transactions** that are simulated first, several at once, and followed if they're sped up or cancelled.
+- **Signing:** messages, Sign in with Ethereum, and typed data.
+- **Past events**, ENS names, fees, backup RPCs and several chains.
+- **NFT art** from IPFS, the web or on chain, with traits and video.
+- **Scripts and servers,** with no browser.
+- **Tests** for a whole page without a browser or a chain.
+- **No C libraries,** and no JavaScript to write. One script of about 150 lines talks to the wallet, because browsers only let JavaScript do that.
+- **No keys in pages.** The signer for scripts won't compile into one.
 
 ## Made with it
 
@@ -147,7 +141,7 @@ if p.wallet.on(mut link, event) { return }
 
 ![The wallet list, the code for a phone, and the account panel](docs/connect.png)
 
-Run it with `blood run connect.main`. Phones, a network picker, ENS names, the balance and sign-in are settings. It comes in light, dark or your own colors and font. All of it is in [the guide](docs/connect.md).
+Run it with `blood run connect.main`. Phones, a network picker, ENS names, the balance and sign-in are settings. [Guide](docs/connect.md).
 
 ## Tokens and chains
 
@@ -168,7 +162,7 @@ let price = blood3.written("function price() view returns (uint256)")?
 if link.call(store, price, []) is .Some(v) { let wei = blood3.as_u256(v[0])? }
 ```
 
-[Tokens, chains and contracts from text](docs/tokens.md) has every network and function.
+[Every network and function](docs/tokens.md).
 
 ## Typed contracts
 
@@ -383,13 +377,13 @@ node.get(shop.price())?
 node.past(nft.transfer_search(.None, .None, .None), .Block { n: 19_000_000 })?
 ```
 
-It also follows new events through reorganisations, prepares and sends transactions, and checks who signed, contract wallets included. [The guide](docs/scripts.md) covers all of it.
+It also follows new events through reorganisations, prepares and sends transactions, and checks who signed, contract wallets included. [Guide](docs/scripts.md).
 
-**Signing with a key.** `blood3.signer` opens an encrypted keystore and signs transactions, messages and typed data. You have to say how much it may spend. Read [Keys](docs/keys.md) first: it's for testnets and small bot wallets, not for savings or deployer keys.
+**Signing with a key.** `blood3.signer` opens an encrypted keystore and signs transactions, messages and typed data. Every transaction needs a spending limit. Use it for testnets and small bot wallets, not savings or deployer keys. [Guide](docs/keys.md).
 
 ## Security
 
-No professional has audited Blood3. Automated auditors that hadn't written the code tried to break it before `0.6.0`. They found one serious problem and thirteen smaller ones, and all are fixed. [Security](docs/security.md) lists them, says what to trust it with today, and what nobody has checked yet.
+No professional audit yet. [Security](docs/security.md) has the review so far, what it found, and what's untested.
 
 ## What's where
 
@@ -420,20 +414,6 @@ Run the tests with `blood test`. They compare Blood3's encoding with Foundry's `
 - **Scripts use Blood's own https**, which nobody has audited. Pages use the browser's.
 - **Size.** The tip jar is about 240 KB of WebAssembly, 100 KB compressed. The connect button adds about 40 KB compressed.
 
-## Help wanted
-
-Everything here can be built on. These would help most, roughly in this order:
-
-1. **A review by a cryptographer** of `curve/` and `signer/`. They're about 1,500 lines, and well tested.
-2. Smart accounts and sponsored gas: ERC-4337, EIP-5792 and EIP-7702.
-3. WebSocket subscriptions, in pages and in scripts.
-4. Tries with real wallets and phones, and in Firefox and Safari. Tell us what broke.
-5. Scripts and keys on Mac, Windows and ARM.
-6. Rollup extras: bridging, and the data fee on OP Stack chains.
-7. Smaller pages, and ENS names with other alphabets.
-
-Open an issue before anything large. Code that encodes, hashes or signs needs a test against an outside tool such as `cast` or viem. [`AGENTS.md`](AGENTS.md) has the rules, for people and their agents.
-
 ## Credits
 
 Blood3 contains no code copied from other Blood projects. It's built with and shaped by these:
@@ -460,7 +440,7 @@ Also worth a look: [triblood](https://github.com/Danijel-Enoch/triblood), an eth
 - `blood3.node` for scripts and servers: read, watch, prepare, send, and check sign-ins, contract wallets included.
 - `blood3.curve` and `blood3.signer`: signatures in plain Blood, and signing with a key from a keystore.
 - Packed encoding, `create` and `create2` addresses, and gwei.
-- **Security:** an ABI file could write its own code into the contract file made from it. Update before you use an ABI from someone else. Fourteen findings in all, in [Security](docs/security.md).
+- **Security:** an ABI file could write its own code into the contract file made from it. Update before you use an ABI from someone else. The rest is in [Security](docs/security.md).
 - Fixed: in Chrome, a request that timed out didn't move on to the backup RPC.
 
 **0.5.0**

@@ -1,8 +1,8 @@
 # Security
 
-**No professional has audited Blood3.** Before `0.6.0`, each part was reviewed by automated auditors that hadn't written it. They tried to break it and proved what they found with tests. That finds real mistakes, but it isn't what a security firm does, and it can't promise there are no others. Blood itself is pre-alpha too.
+Blood3 hasn't had a professional audit. Before `0.6.0` it had an automated review. The findings are below.
 
-Found a problem that could cost someone money? Open an issue that says so, without the details, and ask for a private way to send them.
+To report something serious, open an issue without the details and ask for a private way to send them.
 
 ## What the review found
 
