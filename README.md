@@ -42,7 +42,7 @@ fn on(mut p: Shop, mut link: blood3.Link, event: blood3.Event) {
 
 ## Made with it
 
-Both of these are [BloodMint](https://github.com/sp0oby/BLOODMINT). The pages, the wallet connection and the transactions are all Blood:
+Both of these are [BloodMint](https://github.com/sp0oby/BLOODMINT). [Try the mint page](https://sp0oby.github.io/BLOODMINT/). The pages, the wallet connection and the transactions are all Blood:
 
 | A mint page | The page that deploys and runs it |
 | --- | --- |
