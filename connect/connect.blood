@@ -1,0 +1,415 @@
+/// A "Connect wallet" button with everything behind it. Keep a `Connect` in your page, put `view` where the button
+/// goes, and hand your events to `on`.
+///
+/// Its events, classes and ids all start with `b3`.
+namespace blood3.connect
+
+/// The button, its settings, and what it remembers between clicks.
+pub struct Connect {
+    /// Show the panel in the page, in place of a button that opens it.
+    inline: bool = false,
+    label: str = "Connect wallet",
+    /// The networks people can pick from. Leave it empty if your page only has one. List the others in your site's `chains` too.
+    chains: Vec<blood3.Chain> = [],
+    /// The chain to look up ENS names on, such as Ethereum. List it in your site's `chains` too.
+    names: Option<blood3.Chain> = .None,
+    /// Show how much of the network's coin the account holds.
+    balance: bool = false,
+    /// Offer Sign in with Ethereum. Follow it with `link.signature()`.
+    sign_in: Option<blood3.SignIn> = .None,
+    /// Its own notes. Leave these alone.
+    state: State = State { },
+}
+
+/// What the panel was asked to do last.
+@derive(Copy, Eq, Show)
+enum Asked { Nothing, Account, Network, Signature }
+
+struct State {
+    open: bool = false,
+    /// Whether the last drawing had the dialog's own `open` mark, and whether the browser is about to change it.
+    marked: bool = false,
+    settling: bool = false,
+    /// Grows each time the dialog is taken away, so the browser gets a new one.
+    turn: u64 = 0,
+    /// Showing the code for a phone.
+    phone: bool = false,
+    /// The app the code is for, or empty for any.
+    app: str = "",
+    asked: Asked = .Nothing,
+    /// The wallet that was picked, and when.
+    wallet: str = "",
+    since: u64 = 0,
+    /// The dialog is closing because they disconnected.
+    left: bool = false,
+    /// Nothing is left to cancel, but the button is still under someone's finger.
+    stopped: bool = false,
+    who: Option<blood3.Address> = .None,
+    /// Where the page was before it asked the wallet to move, the network it asked for, and why that didn't work.
+    came_from: Option<blood3.Chain> = .None,
+    target: str = "",
+    trouble: Option<blood3.Failure> = .None,
+    moved: bool = false,
+}
+
+fn none() -> html.Html { html.Html.empty() }
+
+/// The phone entry, if the page has WalletConnect.
+fn has_phone(link: blood3.Link) -> bool { for w in link.wallets() { if w.id == blood3.PHONE { return true } }; false }
+
+/// The browser's own wallets. Nobody has this many, so more than that is someone playing games.
+fn in_browser(link: blood3.Link) -> Vec<blood3.Wallet> {
+    let out: Vec<blood3.Wallet> = []
+    for w in link.wallets() { if w.id != blood3.PHONE && out.len() < 24 { out.push(w.clone()) } }
+    out
+}
+
+fn name_for(link: blood3.Link, id: str) -> str { for w in link.wallets() { if w.id == id && id != blood3.PHONE { return title_of(w) } }; "your wallet" }
+
+/// Whether the panel is open, for a page that wants to hold still meanwhile.
+pub fn Connect.is_open(c: Connect) -> bool { c.state.open }
+
+/// `link.why()`, unless the panel is already saying it. Show this in place of `link.why()`.
+pub fn Connect.why(c: Connect, link: blood3.Link) -> str { if c.state.asked == .Nothing && c.state.trouble is .None { link.why() } else { "" } }
+
+// What's shown.
+
+/// Draw it. Put it in one place on the page, before anything else that listens for Escape.
+pub fn Connect.view(mut c: Connect, mut link: blood3.Link) -> html.Html {
+    c.notice(mut link)
+    if c.inline {
+        let panel = c.panel(mut link, "", false)
+        return html"<div class='b3 b3-inline'><section class='b3-box' aria-labelledby='b3-title'><div class='b3-panel'>$panel</div></section></div>"
+    }
+    // The button opens the dialog by itself, which is what gives it a real focus trap, Escape and the way back.
+    // The browser does that after this drawing, so its own `open` mark must not be there until the next one.
+    // A browser too old for that opens the same dialog as a popover, and taking `popover` off closes it.
+    // Likewise, a dialog that was just closed is swapped for a new one a drawing later.
+    let leaving = c.state.settling && !c.state.open
+    if c.state.settling { c.state.settling = false } else {
+        if c.state.marked && !c.state.open { c.state.turn += 1 }
+        c.state.marked = c.state.open
+    }
+    let id = "b3-dialog-${c.state.turn}"
+    let panel = c.panel(mut link, id, leaving)
+    let ready = link.time() > 0
+    let account = link.account()
+    let label = c.label_now(mut link)
+    let kind = if account is .Some(_) && link.on_right_chain() != .Some(false) { "b3-open b3-in" } else { "b3-open" }
+    let on = if c.state.open { " b3-on" } else { "" }
+    let escape = html.attr_if("data-key", "Escape", c.state.open)
+    html"""
+<div class="b3">
+<dialog id="$id" class="b3-box$on" ${html.attr_if("popover", "auto", !leaving)} closedby="any" aria-labelledby="b3-title" data-on="b3-edge" ${html.flag("open", c.state.marked)}><div class="b3-panel" data-on="b3-stay">$panel<button type="button" class="b3-close" data-on="b3-shut" $escape commandfor="$id" command="close" popovertarget="$id" popovertargetaction="hide">Close</button></div></dialog>
+<button type="button" class="$kind" data-on="b3-open" aria-haspopup="dialog" ${html.attr_if("commandfor", id, ready)} ${html.attr_if("command", "show-modal", ready)} ${html.attr_if("popovertarget", id, ready)}>$label</button>
+<span class="b3-say" role="status">${c.news(link)}</span>
+</div>
+"""
+}
+
+/// Keep up with what happened since the last drawing.
+fn Connect.notice(mut c: Connect, mut link: blood3.Link) {
+    let who = link.account()
+    if who != c.state.who {
+        let before = c.state.who
+        c.state.who = who
+        c.state.moved = before is .Some(_) && who is .Some(_)
+        if who is .Some(_) {
+            c.state.phone = false
+            c.state.app = ""
+            c.state.stopped = false
+            // They came here to connect, and that's done. A wrong network still needs them.
+            if before is .None && c.state.asked == .Account { c.state.asked = .Nothing; c.drop_dialog() }
+        }
+        if who is .None { c.state.asked = .Nothing }
+    }
+    // A code that was on screen before a refresh still works.
+    if link.pairing() is .Some(_) { c.state.phone = true; c.state.asked = .Account; c.state.wallet = blood3.PHONE.clone() }
+    if c.state.asked == .Network {
+        if link.on_right_chain() == .Some(true) { c.state.asked = .Nothing; c.state.came_from = .None } else if link.failure() is .Some(f) {
+            // The wallet stayed where it was, so the page goes back too.
+            c.state.asked = .Nothing
+            c.state.trouble = .Some(f.clone())
+            if c.state.came_from is .Some(old) { link.use_chain(old) }
+            c.state.came_from = .None
+        }
+    }
+    if c.state.asked == .Signature && link.failure() is .None && link.signature() == .None { c.state.asked = .Nothing }
+}
+
+/// Close the dialog without the browser's help. A new one takes its place, because one that only loses its `open`
+/// mark would leave the rest of the page dead.
+fn Connect.drop_dialog(mut c: Connect) {
+    if c.state.open { c.state.turn += 1 }
+    c.state.open = false
+    c.state.marked = false
+    c.state.settling = false
+}
+
+/// The browser is closing the dialog, and keeps it marked until it has.
+fn Connect.shut(mut c: Connect, left: bool) {
+    if !c.state.open { return }
+    c.state.open = false
+    c.state.marked = true
+    c.state.settling = true
+    c.state.left = left
+}
+
+/// The name people know the account by.
+fn Connect.called(c: Connect, mut link: blood3.Link, who: blood3.Address) -> str {
+    if c.names is .Some(ens) { if link.name_of(who, ens) is .Some(name) { return name.clone() } }
+    who.short()
+}
+
+fn Connect.label_now(c: Connect, mut link: blood3.Link) -> str {
+    let .Some(who) = link.account() else { return if link.is_connecting() { "Connecting" } else { c.label.clone() } }
+    let name = c.called(mut link, who)
+    if link.on_right_chain() == .Some(false) { "Wrong network" } else { name }
+}
+
+/// For screen readers, when the panel isn't open.
+fn Connect.news(c: Connect, link: blood3.Link) -> str {
+    let .Some(who) = link.account() else { return "" }
+    if link.on_right_chain() == .Some(false) { "Your wallet is on another network." } else if c.state.moved { "Switched to ${who.short()}." } else { "Connected as ${who.short()}." }
+}
+
+/// A title, what there is to press, a line about how it's going, and the buttons below. The line has its space
+/// kept free, so nothing moves when it changes. The first button stays the same one, so someone using a keyboard
+/// keeps their place.
+fn Connect.panel(c: Connect, mut link: blood3.Link, id: str, leaving: bool) -> html.Html {
+    let title = "Connect a wallet"
+    let main = none()
+    let foot = none()
+    // Without a button at the bottom, the way back sits next to the message.
+    let back = none()
+    let kind = "b3-main b3-list"
+    let still = false
+    if link.account() is .Some(who) {
+        title = "Your wallet"
+        main = c.account(mut link, who)
+        let busy = link.is_busy()
+        foot = leave_button(id, busy)
+    } else if c.state.phone {
+        title = "Use a wallet app"
+        kind = "b3-main"
+        still = link.pairing() is .None && !link.is_connecting()
+        if !still { main = c.scanner(link) }
+        foot = html"<button type='button' data-on='b3-back'>Back</button><button type='button' data-on='b3-new'>Start again</button>"
+    } else {
+        main = c.choices(link)
+        if in_browser(link).is_empty() { kind = "b3-main"; still = true }
+        let cancel = if link.is_connecting() { html"<button type='button' data-on='b3-cancel'>Cancel</button>" } else { none() }
+        if has_phone(link) { foot = if link.is_connecting() { cancel } else { html"<button type='button' data-on='b3-phone'>Use a wallet app</button>" } }
+        else { back = if c.state.stopped { html"<button type='button' data-on='b3-stay' aria-disabled='true'>Cancelled</button>" } else { cancel } }
+    }
+    // The browser closes the dialog through this button, so it has to still be there when it does.
+    if leaving && c.state.left { foot = leave_button(id, false) }
+    html"<h2 class='b3-title' id='b3-title'>$title</h2><div class='$kind'>$main</div><div class='${if still { "b3-tell b3-still" } else { "b3-tell" }}'><p class='b3-note' role='status'>${c.note(link)}</p>$back</div><div class='b3-foot'>$foot</div>"
+}
+
+fn leave_button(id: str, busy: bool) -> html.Html {
+    if id.is_empty() || busy { return html"<button type='button' data-on='b3-leave' ${html.flag("data-forget", !busy)} ${html.attr_if("aria-disabled", "true", busy)}>Disconnect</button>" }
+    html"<button type='button' data-on='b3-leave' data-forget commandfor='$id' command='close' popovertarget='$id' popovertargetaction='hide'>Disconnect</button>"
+}
+
+/// The wallets in this browser.
+fn Connect.choices(c: Connect, link: blood3.Link) -> html.Html {
+    let all = in_browser(link)
+    if all.is_empty() {
+        if link.time() == 0 { return none() }
+        let app = if has_phone(link) { html"<p>Have one on your phone? Press Use a wallet app.</p>" } else { html"<p>On a phone? Open this page in your wallet app's own browser.</p>" }
+        return html"<p>There's no wallet in this browser.</p>$app<p>New to this? <a href='https://ethereum.org/en/wallets/find-wallet/' target='_blank' rel='noopener noreferrer'>Find a wallet</a>, install it, then reload this page.</p>"
+    }
+    let waiting = link.is_connecting()
+    let rows = html.each(all, { w =>
+        let chosen = waiting && c.state.wallet == w.id
+        let logo = if w.logo() is .Some(l) { html"<i>$l</i>" } else { html"<i class='b3-letter' aria-hidden='true'>${initial(title_of(w))}</i>" }
+        let id = if needs_id(w, all) { html"<small><bdi dir='ltr'>${tame(w.id, 60)}</bdi></small>" } else { none() }
+        let state = if chosen { html"<b>Waiting</b>" } else { none() }
+        html"<li><button type='button' class='b3-row' data-on='b3-wallet' data-value='${w.id}' ${html.attr_if("aria-current", "true", chosen)}>$logo<span><bdi>${title_of(w)}</bdi>$id</span>$state</button></li>"
+    })
+    html"<ul>$rows</ul>"
+}
+
+/// The code for a phone. Someone already on one gets links in its place.
+fn Connect.scanner(c: Connect, link: blood3.Link) -> html.Html {
+    let pairing = link.pairing()
+    let code = html"<p>One moment</p>"
+    let how = if pairing is .Some(_) { "Scan this with the scanner inside your wallet app." } else { "" }
+    let picks = html"<button type='button' data-on='b3-app' data-value='' aria-pressed='${c.state.app.is_empty()}'>Any wallet</button>"
+    let links = html"<p>One moment</p>"
+    // The apps are the same with or without a code.
+    let code_for = pairing.clone() ?? blood3.Pairing { uri: "" }
+    for a in code_for.apps() {
+        // The last one is the plain code again.
+        if a.link == code_for.uri { continue }
+        let on = a.name == c.state.app
+        if on && pairing is .Some(_) { code = a.picture(); how = "Point your phone's camera at this to open ${a.name}." }
+        picks = html"$picks<button type='button' data-on='b3-app' data-value='${a.name}' aria-pressed='$on'>${a.name}</button>"
+    }
+    if pairing is .Some(p) {
+        if c.state.app.is_empty() { code = p.picture() }
+        links = html"<p>Pick your wallet. Approve there, then come back.</p><ul class='b3-links'>${html.each(p.apps(), { a => html"<li>${a.anchor()}</li>" })}</ul>"
+    }
+    html"<div class='b3-away'><div class='b3-code'>$code</div><p class='b3-how'>$how</p><div class='b3-apps' role='group' aria-label='What the code opens'>$picks</div></div><div class='b3-here'>$links</div>"
+}
+
+/// The connected account.
+fn Connect.account(c: Connect, mut link: blood3.Link, who: blood3.Address) -> html.Html {
+    let here = link.chain()
+    let full = who.text()
+    let name = none()
+    if c.names is .Some(ens) { if link.name_of(who, ens) is .Some(n) { name = html"<strong>$n</strong>" } }
+    let holds = none()
+    if c.balance {
+        let amount = if link.balance(who) is .Some(wei) { "${brief(wei)} ${here.symbol}" } else { "..." }
+        holds = html"<li><div class='b3-row'><span>Balance</span><b>$amount</b></div></li>"
+    }
+    let right = link.on_right_chain()
+    let nets = c.chains.clone()
+    let listed = false
+    for n in nets { if n.id == here.id { listed = true } }
+    if !listed { nets = [here.clone()]; for n in c.chains { nets.push(n.clone()) } }
+    let busy = link.is_busy()
+    let networks = html.each(nets, { n =>
+        let on = n.id == here.id
+        let wrong = on && right == .Some(false)
+        let state = if wrong { "" } else if !on { "Switch" } else if right is .None { "Checking" } else { "Connected" }
+        let label = if wrong { "Switch to ${n.name}" } else { n.name.clone() }
+        let still = busy || on && !wrong
+        html"<li><button type='button' class='${if wrong { "b3-row b3-main-row" } else { "b3-row" }}' data-on='b3-chain' data-value='${n.id}' ${html.attr_if("aria-current", "true", on)} ${html.attr_if("aria-disabled", "true", still)}><span><bdi>$label</bdi></span><b>$state</b></button></li>"
+    })
+    let more = none()
+    if c.sign_in is .Some(_) {
+        let state = match link.signature() { .None => "", .Waiting => "Waiting", .Done { .. } => "Signed" }
+        more = html"<li><button type='button' class='b3-row' data-on='b3-sign' ${html.attr_if("aria-disabled", "true", !state.is_empty() || busy)}><span><bdi>Sign in</bdi></span><b>$state</b></button></li>"
+    }
+    let page = here.address_page(who)
+    if page.starts_with("https://") { more = html"$more<li><a class='b3-row' href='$page' target='_blank' rel='noopener noreferrer'><span><bdi>View on explorer</bdi></span></a></li>" }
+    let app = none()
+    if link.phone_app() is .Some(a) { app = html"<li class='b3-links'>${blood3.App { name: "Open ${tame(a.name, 28)}", link: a.link.clone() }.anchor()}</li>" }
+    html"<div class='b3-who' tabindex='-1'>$name<div><span aria-hidden='true'>$full</span><input readonly aria-label='Your address. Copy it from here.' value='$full'></div></div><ul>$holds$networks$more$app</ul>"
+}
+
+/// The line under it all: what to do next, or what went wrong.
+fn Connect.note(c: Connect, link: blood3.Link) -> html.Html {
+    let s = c.state.asked
+    let name = name_for(link, c.state.wallet)
+    let problem = link.failure()
+    if link.account() is .Some(_) {
+        if link.signature() == .Waiting { return html"Confirm in your wallet. It's free, and nothing is sent." }
+        if link.is_busy() { return html"Something is waiting in your wallet. Finish it before you change anything here." }
+        let refusal = if s == .Signature { problem.clone() } else { c.state.trouble.clone() }
+        if refusal is .Some(f) {
+            return match f {
+                .Cancelled => html"You said no in your wallet. Nothing changed.",
+                .WalletBusy => html"Your wallet is already asking you something. Open it and answer there.",
+                .NetworkNotShared => html"Your wallet app didn't allow ${c.state.target}. Disconnect, then connect again and allow it.",
+                .BadArguments => html"This site's sign-in message isn't set up right.",
+                _ => html"That didn't work. Try again, or switch in your wallet.",
+            }
+        }
+        if s == .Network { return html"Confirm the switch in your wallet." }
+        if link.on_right_chain() == .Some(false) { return html"Your wallet is on another network. This page needs ${link.chain().name}." }
+        if s == .Signature { return html"Signed." }
+        if c.state.moved { return html"Your wallet switched to this account." }
+        return html"To copy your address, select it above."
+    }
+    if c.state.phone {
+        if link.pairing() is .Some(p) {
+            let ends = code_ends(p.uri)
+            return if ends > link.time() { html"Connect within ${left(ends - link.time())}." } else { none() }
+        }
+        if problem is .Some(f) {
+            return match f {
+                .Cancelled => html"You said no in your wallet app. Press Start again.",
+                .NoAnswer => html"The code ran out. Press Start again.",
+                .NoRelay => html"Can't reach WalletConnect. Check your connection, then press Start again.",
+                .NetworkNotShared => html"Your wallet app didn't share an account. Press Start again, then allow ${link.chain().name}.",
+                _ => html"That didn't work. Press Start again.",
+            }
+        }
+        return if link.is_connecting() { none() } else { html"There's no code right now. Press Start again." }
+    }
+    if s != .Account { return none() }
+    if link.is_connecting() {
+        if link.time() > c.state.since + 15 { return html"Still waiting. Open <bdi>$name</bdi> from your browser's toolbar." }
+        return html"Approve it in <bdi>$name</bdi>."
+    }
+    if problem is .Some(f) {
+        return match f {
+            .Cancelled => html"You said no in <bdi>$name</bdi>. Pick a wallet to try again.",
+            .WalletBusy => html"<bdi>$name</bdi> is already asking. Open it, unlock it, and answer there.",
+            _ => html"<bdi>$name</bdi> didn't connect. Open it, then try again.",
+        }
+    }
+    html"<bdi>$name</bdi> didn't share an account. Unlock it, then try again."
+}
+
+// What's pressed.
+
+fn Connect.start(mut c: Connect, mut link: blood3.Link, id: str) {
+    link.cancel()
+    c.state.stopped = false
+    link.connect(id)
+    if !link.is_connecting() { return }
+    c.state.asked = .Account
+    c.state.wallet = id.clone()
+    c.state.since = link.time()
+}
+
+fn Connect.stop(mut c: Connect, mut link: blood3.Link) {
+    link.cancel()
+    c.state.asked = .Nothing
+    c.state.stopped = true
+    c.state.phone = false
+    c.state.app = ""
+}
+
+/// Take an event if it's for the button. Returns false if it's one of yours.
+pub fn Connect.on(mut c: Connect, mut link: blood3.Link, event: blood3.Event) -> bool {
+    if !event.name.starts_with("b3-") { return false }
+    c.state.trouble = .None
+    c.state.moved = false
+    match event.name {
+        // Opening it again when it's open means the browser closed it without telling. Start over.
+        "b3-open" => { c.state.open = true; c.state.marked = false; c.state.settling = true },
+        "b3-shut" => c.shut(false),
+        "b3-edge" => c.drop_dialog(),
+        "b3-wallet" => if link.account() is .None { c.start(mut link, event.value) },
+        "b3-phone" | "b3-new" => if link.account() is .None { c.state.phone = true; c.start(mut link, blood3.PHONE) },
+        "b3-app" => c.state.app = event.value.clone(),
+        "b3-cancel" | "b3-back" => if link.account() is .None { c.stop(mut link) },
+        "b3-leave" => {
+            if link.is_busy() { return true }
+            link.disconnect()
+            c.state.asked = .Nothing
+            c.shut(true)
+        },
+        "b3-chain" => c.pick_chain(mut link, event.value),
+        "b3-sign" => if c.sign_in is .Some(s) {
+            if link.is_busy() || link.signature() is .Done { .. } { return true }
+            c.state.asked = .Signature
+            link.sign_in(s)
+        },
+        _ => {},
+    }
+    true
+}
+
+/// Move the page to a network, and ask the wallet to follow.
+fn Connect.pick_chain(mut c: Connect, mut link: blood3.Link, id: str) {
+    if link.is_busy() || link.account() is .None { return }
+    let here = link.chain()
+    if "${here.id}" != id {
+        let next: Option<blood3.Chain> = .None
+        for n in c.chains { if "${n.id}" == id { next = .Some(n.clone()) } }
+        let .Some(to) = next else { return }
+        c.state.came_from = .Some(here.clone())
+        link.use_chain(to)
+    }
+    if link.on_right_chain() == .Some(true) { return }
+    c.state.asked = .Network
+    c.state.target = link.chain().name
+    link.switch_chain()
+}

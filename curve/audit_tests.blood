@@ -1,0 +1,134 @@
+namespace blood3.curve
+
+// The same numbers as audit/reference.py, which works them out with plain Python integers and affine points.
+
+fn special(at: u64, other: u64) -> u64 {
+    let all: [u64; 8] = [0, 1, std.u64.MAX, std.u64.MAX - 1, FOLD, 0xfffffffefffffc2f, 0xbfd25e8cd0364141, 0xbaaedce6af48a03b]
+    if at % 10 < 8 { all[at % 10] } else { other }
+}
+fn said(s: str) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str(s)) }
+fn rough(tag: str) -> Limbs {
+    let pickers = said("audit $tag")
+    let fill = said("fill $tag")
+    let out = ZERO
+    for i in 0..4u64 { out.v[i] = special(pickers[i].to_u64(), std.bytes.load_u64_be(fill, 8 * i)) }
+    out
+}
+/// Below 2^67, so that a product which comes to it has just wrapped past the top.
+fn tiny(tag: str) -> Limbs {
+    let w = std.bytes.load_u64_be(said("small $tag"), 0).mul_wide(4);
+    Limbs { v: [w.lo + 3, w.hi, 0, 0] }
+}
+fn keep(mut out: Vec<u8>, a: Limbs) { let b: [u8; 32] = [0; 32]; write32(a, mut b); out.push_bytes(b) }
+fn total(all: Vec<u8>) -> str { std.enc.hex_str(std.crypto.sha256(all)) }
+
+test "audit: arithmetic with limbs of all ones and all zeros" {
+    let f: Vec<u8> = []
+    let s: Vec<u8> = []
+    for i in 0..5000u64 {
+        let a = rough("$i a")
+        let b = rough("$i b")
+        let t = tiny("$i")
+        let back = fe_mul(t, fe_inverse(a))
+        for v in [fe_add(a, b), fe_sub(a, b), fe_mul(a, b), fe_mul21(a), fe_mul(fe_sub(a, b), fe_add(b, a)), fe_inverse(a), fe_mul(a, back), fe_mul(a, fe_sub(ZERO, back))] { keep(mut f, settle(v)) }
+        a = sc_settle(a)
+        b = sc_settle(b)
+        back = sc_mul(t, sc_inverse(a))
+        for v in [sc_add(a, b), sc_sub(a, b), sc_mul(a, b), sc_inverse(a), sc_mul(a, back), sc_mul(a, sc_sub(ZERO, back))] { keep(mut s, v) }
+    }
+    assert total(f) == "ba2d0e37456b3c2bbbc834d0d3ee5b1b0932a5edbd57beb7ebb68eecc0e1dee2"
+    assert total(s) == "797a28b35cc1271acae2a2c35ddfe0112ebb934153304b53960de95203f94d07"
+}
+
+fn less(n: u64) -> Limbs { sc_sub(ZERO, Limbs { v: [n, 0, 0, 0] }) }
+fn multiples() -> Vec<Limbs> {
+    [ZERO, ONE, Limbs { v: [2, 0, 0, 0] }, Limbs { v: [3, 0, 0, 0] }, less(1), less(2), less(3), HALF_N, sc_add(HALF_N, ONE), Limbs { v: [0, 1, 0, 0] }, Limbs { v: [0, 0, 1, 0] }, Limbs { v: [0, 0, 0, 1] }, Limbs { v: [0, 0, 0, 1 << 63] },
+        sc_settle(Limbs { v: [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX] }), Limbs { v: [0x0001000100010001, 0x0001000100010001, 0x0001000100010001, 0x0001000100010001] }, Limbs { v: [0x0000ffff0000ffff, 0x0000ffff0000ffff, 0x0000ffff0000ffff, 0x0000ffff0000ffff] },
+        Limbs { v: [0xffff0000ffff0000, 0xffff0000ffff0000, 0xffff0000ffff0000, 0x00000000ffff0000] }]
+}
+fn show_point(mut out: Vec<u8>, p: Point) {
+    if flat(p) is .Some(at) { keep(mut out, at.x); keep(mut out, at.y) } else { keep(mut out, ZERO); keep(mut out, ZERO) }
+}
+/// The same point with another Z.
+fn stretch_by(mut p: Point, z: Limbs) { p.x = fe_mul(p.x, z); p.y = fe_mul(p.y, z); p.z = fe_mul(p.z, z) }
+
+test "audit: every pair of awkward points, infinity and opposites included" {
+    let w = work()
+    let out: Vec<u8> = []
+    for a in multiples() {
+        for b in multiples() {
+            let p = infinity()
+            let q = infinity()
+            times_g(a, rough("mask"), mut p, mut w)
+            times_g(b, ONE, mut q, mut w)
+            stretch_by(mut p, tiny("z"))
+            stretch_by(mut q, Limbs { v: [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX] })
+            if a.v == b.v {
+                let twice = Point { x: p.x, y: p.y, z: p.z }
+                double(mut twice, mut w)
+                let one: Vec<u8> = []
+                let two: Vec<u8> = []
+                show_point(mut one, twice)
+                let sum = Point { x: p.x, y: p.y, z: p.z }
+                add(mut sum, q, mut w)
+                show_point(mut two, sum)
+                assert one == two
+            }
+            add(mut p, q, mut w)
+            show_point(mut out, p)
+        }
+    }
+    let g2 = infinity()
+    times_g(Limbs { v: [2, 0, 0, 0] }, ONE, mut g2, mut w)
+    let base = spot_of(g2)
+    for a in multiples() {
+        for b in multiples() {
+            let p = infinity()
+            times_both(a, b, base, mut p)
+            show_point(mut out, p)
+        }
+    }
+    assert total(out) == "e3368734aec42b214e95f1305daca50f61c1822d3d31552b242f1e2e56ca2750"
+}
+
+test "audit: recovery ids 2 and 3, where the point's x is past n" {
+    let out: Vec<u8> = []
+    let (gap, _) = minus(P, N)
+    let all: Vec<Limbs> = []
+    for i in 1..60u64 { all.push(Limbs { v: [i, 0, 0, 0] }) }
+    all.push(drop_by(gap, 2).0); all.push(drop_by(gap, 1).0); all.push(gap); all.push(bump(gap, 1).0)
+    // The last four in decimal, backwards.
+    let names: Vec<str> = ["432420386565659656852420866390673177327", "432420386565659656852420866390673177326", "432420386565659656852420866390673177325", "432420386565659656852420866390673177324"]
+    for r in all {
+        let name = if r.v[1] == 0 { "${r.v[0]}" } else { names.pop()? }
+        for id in 0..4u64 {
+            let s = said("s $name")
+            let half = read32(s)
+            half = Limbs { v: [half.v[0] >> 1 | half.v[1] << 63, half.v[1] >> 1 | half.v[2] << 63, half.v[2] >> 1 | half.v[3] << 63, half.v[3] >> 1] }
+            let z = said("z $name")
+            if recover(z, bytes_of(r), bytes_of(half), id, true) is .Some(k) {
+                out.push_bytes(k)
+                assert verify(z, bytes_of(r), bytes_of(half), k, true)
+            } else { keep(mut out, ZERO); keep(mut out, ZERO) }
+        }
+    }
+    assert total(out) == "5441026ad3f6f99623916787d72fce64dab2b32dc0ce82655c02adeccdddb110"
+}
+fn bytes_of(a: Limbs) -> [u8; 32] { let b: [u8; 32] = [0; 32]; write32(a, mut b); b }
+
+test "audit: signatures at the edges of the key and the hash, with extra" {
+    let keys: Vec<Limbs> = [ONE, Limbs { v: [2, 0, 0, 0] }, sc_sub(ZERO, ONE), sc_sub(ZERO, Limbs { v: [2, 0, 0, 0] }), HALF_N, sc_add(HALF_N, ONE), Limbs { v: [0, 0, 1, 0] }, Limbs { v: [0, 0, 0, 1 << 63] }]
+    let hashes: Vec<Limbs> = [ZERO, ONE, drop_by(N, 1).0, N, bump(N, 1).0, P, Limbs { v: [std.u64.MAX, std.u64.MAX, std.u64.MAX, std.u64.MAX] }, Limbs { v: [0, 0, 0, 1 << 63] }]
+    for i in 0..8u64 { keys.push(sc_settle(read32(said("key $i")))); hashes.push(read32(said("digest $i"))) }
+    let extras: Vec<Vec<u8>> = [[], Vec.filled<u8>(32, 0), said("extra").to_vec(), std.bytes.of_str("abc")]
+    let out: Vec<u8> = []
+    for d in keys {
+        let secret = bytes_of(d)
+        let .Some(public) = public_key(secret, said("b")) else { fail std.NotFound {} }
+        for z in hashes { for extra in extras {
+            let .Some(s) = sign(bytes_of(z), secret, public, said("blind"), extra) else { fail std.NotFound {} }
+            out.push_bytes(s.r); out.push_bytes(s.s); out.push(s.recovery.to_u8())
+        } }
+    }
+    assert total(out) == "92140b9bc42df53fc7b2a6691bfe9503c6e643a4ed75202b9cb2807551a4f437"
+}

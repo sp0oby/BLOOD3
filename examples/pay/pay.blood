@@ -1,0 +1,65 @@
+namespace pay
+
+// blood run pay.main -- KEYSTORE TO AMOUNT
+// The key never goes on the command line: other programs can read that, and the shell writes it down.
+
+const NODE: str = "http://127.0.0.1:8545"
+/// The chain this program is for. anvil calls itself 31337.
+const CHAIN: u64 = 31337
+
+/// Something went wrong, in words for the person at the keyboard.
+@derive(Show)
+struct Stop { msg: str }
+
+fn bad(e: blood3.signer.Error) -> Stop { Stop { msg: e.text() } }
+
+fn ask(node: str, method: str, params: str) -> str needs { http.Client } fails { Stop } {
+    let request = http.ClientRequest.post(node).with_json_body("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":[$params]}")
+    let sent: Option<http.ClientResponse> = try http.Client.execute(request)
+    let .Some(answer) = sent else { fail Stop { msg: "Can't reach the node at $node." } }
+    let read: Option<std.json.Value> = try std.json.Value.parse_bytes(answer.bytes())
+    let .Some(json) = read else { fail Stop { msg: "The node's answer makes no sense." } }
+    if json.get_view("result") is .Some(r) { if r.as_str() is .Some(s) { return s } }
+    fail Stop { msg: "The node said no to $method: ${plain(std.json.Value.encode(json))}" }
+}
+
+fn number(node: str, method: str, params: str) -> uint.U256 needs { http.Client } fails { Stop } {
+    blood3.parse_quantity(ask(node, method, params)?) ?? fail Stop { msg: "The node's answer to $method isn't a number." }
+}
+
+/// Only letters, digits and signs. A node could send codes that rewrite the screen.
+fn plain(s: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(s.len(), 500) { let b = s.byte(i); out.push_byte(if b >= 32 && b < 127 { b } else { '?' }) }
+    out
+}
+
+fn small(x: uint.U256) -> u64 { x.to_u64_saturating() }
+
+fn pay(args: Vec<str>, node: str) -> str needs { http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random } fails { Stop } {
+    if args.len() != 3 { fail Stop { msg: "Use it like this: pay KEYSTORE TO AMOUNT" } }
+    let .Some(to) = blood3.Address.parse(args[1]) else { fail Stop { msg: "That isn't an address." } }
+    let .Some(amount) = blood3.parse_ether(args[2]) else { fail Stop { msg: "That isn't an amount." } }
+    let key = blood3.signer.open_keystore(args[0]) catch { e => fail bad(e) }
+    defer key.close()
+    let price = number(node, "eth_gasPrice", "")?
+    let fee = blood3.signer.Fee.Market { most: price.saturating_add(price), tip: uint.U256.from_u64(1) }
+    let nonce = small(number(node, "eth_getTransactionCount", "\"${key.address()}\",\"pending\"")?)
+    let t = blood3.signer.tx_from(blood3.transfer(to, amount), CHAIN, nonce, 21000, fee) catch { e => fail bad(e) }
+    std.sys.Stdio.eprintln(t.summary())
+    let limits = blood3.signer.at_most("10", "0.01") catch { e => fail bad(e) }
+    let signed = blood3.signer.sign_tx(key, t, limits) catch { e => fail bad(e) }
+    let there = small(number(node, "eth_chainId", "")?)
+    let raw = signed.raw_for(there) catch { e => fail bad(e) }
+    let _ = ask(node, "eth_sendRawTransaction", "\"${blood3.hex(raw)}\"")?
+    // This program knows the hash. The node could say anything.
+    blood3.hex(signed.hash)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.Disabled, http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }) } {
+        let hash = pay(std.os.args(), std.sys.Env.var("PAY_NODE") ?? NODE) catch { Stop { msg } => { std.sys.Stdio.eprintln(msg); return 1 } }
+        std.sys.Stdio.eprintln("Sent: $hash")
+        0
+    }
+}

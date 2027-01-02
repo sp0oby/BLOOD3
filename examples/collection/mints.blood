@@ -1,0 +1,41 @@
+/// Prints each new mint of an ERC-721 as it happens. Stop it and start it again, and it carries on.
+/// After a deep reorganisation it prints the last few again.
+namespace collection.mints
+
+/// Where it has got to.
+const PLACE: str = "mints.place"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let id: Option<u64> = if args.len() == 3 { try std.num.parse_u64(args[1]) } else { .None }
+        let nft: Option<blood3.Address> = if args.len() == 3 { blood3.Address.parse(args[2]) } else { .None }
+        let (.Some(chain_id), .Some(address)) = (id, nft) else {
+            std.sys.Stdio.eprintln("usage: blood run collection.mints.main -- RPC CHAIN_ID CONTRACT")
+            return 2
+        }
+        let chain = blood3.Chain { id: chain_id, name: "", rpc: args[0].clone() }
+        provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(blood3.node.web_config(chain)), blood3.node.Wire.Web } {
+            try { follow(chain, address)?; 0 } catch { e => { std.sys.Stdio.eprintln("mints: ${e.words()}"); 1 } }
+        }
+    }
+}
+
+fn follow(chain: blood3.Chain, address: blood3.Address) needs { blood3.node.Wire, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { blood3.node.Trouble } {
+    let node = blood3.node.Node.new(chain)
+    let saved: Option<str> = try std.sys.Fs.read_text(PLACE)
+    let watch = blood3.node.Watch.parse(saved ?? "") ?? blood3.node.Watch { next: node.block_number()?, confirmations: 2 }
+    let mints = collection.nft.at(address).transfer_search(.Some(blood3.ZERO_ADDRESS), .None, .None)
+    loop {
+        // A bad minute is no reason to stop. The place hasn't moved, so nothing is missed.
+        let new = node.new_events(mut watch, mints) catch {
+            blood3.node.Trouble.Unreachable { why, .. } => { std.sys.Stdio.eprintln("waiting: $why"); [] },
+            blood3.node.Trouble.Reorganised { block } => { watch.rewind(if block > 50 { block - 50 } else { 0 }); [] },
+            _ => ?
+        }
+        for m in new { std.sys.Stdio.write_out("block ${m.block}: ${m.event.to} minted #${m.event.token_id}\n") ?? () }
+        let kept = try { std.sys.write_text(PLACE, watch.text())?; true } catch { std.sys.IoError { .. } => false }
+        if !kept { std.sys.Stdio.eprintln("mints: can't write $PLACE"); return }
+        std.time.sleep(std.time.seconds(2))
+    }
+}

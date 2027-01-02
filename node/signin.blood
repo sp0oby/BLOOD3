@@ -1,0 +1,205 @@
+namespace blood3.node
+
+// Sign in with Ethereum (EIP-4361), the server's side. Everything here comes from a stranger, so a message
+// that differs from the standard in any way is refused rather than guessed at.
+
+/// The sign-in message, taken apart. Nothing in it is proved until `check_sign_in` says so.
+@derive(Eq, Show)
+pub struct SignInMessage {
+    /// Such as `https`, or empty. Most wallets and pages leave it out.
+    scheme: str,
+    domain: str,
+    who: blood3.Address,
+    statement: str,
+    uri: str,
+    chain_id: u64,
+    nonce: str,
+    /// In seconds.
+    issued: u64,
+    expires: Option<u64>,
+    not_before: Option<u64>,
+    request: str,
+    resources: Vec<str>,
+}
+
+/// What a sign-in has to match. Everything in it comes from your server, never from the visitor.
+@derive(Eq, Show)
+pub struct Door {
+    /// Your site as the browser shows it, such as `https://example.com` or `http://localhost:4173`. No path.
+    site: str,
+    chain_id: u64,
+    /// The one you gave this visitor. Take it back with `Nonces.take` before you check anything.
+    nonce: str,
+    /// The time in seconds. See `clock`.
+    now: u64,
+    /// Only this account, if you already know who it should be.
+    who: Option<blood3.Address> = .None,
+    /// How many seconds after it was written a message still counts, even if it has no end of its own.
+    lasts: u64 = 3_600,
+    /// How far ahead the visitor's clock may be, in seconds.
+    slack: u64 = 120,
+}
+
+/// Why nobody was signed in.
+@derive(Copy, Eq, Show)
+pub enum NotSignedIn {
+    /// The message isn't laid out as the standard says.
+    Malformed,
+    /// It was signed for another site.
+    WrongSite,
+    WrongChain,
+    WrongNonce,
+    WrongAccount,
+    Expired,
+    /// It isn't valid yet, or it's from the future.
+    TooEarly,
+    /// The signature isn't this account's, or isn't for this message.
+    BadSignature,
+}
+
+/// The server's clock, in seconds.
+pub fn clock() -> u64 needs { std.sys.Clock } { let s = std.sys.Clock.wall().ns / 1_000_000_000; if s < 0 { 0 } else { s.to_u64() } }
+
+/// Visible ASCII without spaces, as in a web address.
+fn is_visible(s: str) -> bool { if s.is_empty() { return false }; for i in 0..s.len() { let b = s.byte(i); if b < 33 || b > 126 { return false } }; true }
+
+fn is_nonce(s: str) -> bool {
+    if s.len() < 8 || s.len() > 256 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') { return false } }
+    true
+}
+
+/// `2027-01-01T18:05:09Z`, perhaps with parts of a second or an offset.
+fn time_in(s: str) -> Option<u64> {
+    for i in 0..s.len() { let b = s.byte(i); if !(b >= '0' && b <= '9' || b == 'T' || b == 'Z' || b == ':' || b == '.' || b == '+' || b == '-') { return .None } }
+    let t: Option<std.time.Timestamp> = try std.time.parse_rfc3339(s)
+    let .Some(x) = t else { return .None }
+    if x.ns < 0 { return .None }
+    .Some((x.ns / 1_000_000_000).to_u64())
+}
+
+/// A plain number: digits, and no zeros in front.
+fn plain_number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 1 && s.byte(0) == '0' { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n
+}
+
+/// The rest of line `at`, if it starts with `label`. Moves on only then.
+fn field(lines: Vec<str>, mut at: u64, label: str) -> Option<str> {
+    if at >= lines.len() || !lines[at].starts_with(label) { return .None }
+    let out = lines[at][label.len()..lines[at].len()].clone()
+    at += 1
+    .Some(out)
+}
+
+const WANTS: str = " wants you to sign in with your Ethereum account:"
+
+/// Take a sign-in message apart. `None` unless it follows the standard to the letter. The one exception is that
+/// a statement may have letters beyond plain English, because `Link.sign_in` allows them.
+pub fn read_sign_in(text: str) -> Option<SignInMessage> {
+    if text.len() > 8_192 { return .None }
+    for i in 0..text.len() { let b = text.byte(i); if b < 32 && b != '\n' || b == 127 { return .None } }
+    let lines = text.split("\n")
+    if lines.len() < 9 || !lines[0].ends_with(WANTS) { return .None }
+    let domain = lines[0][0..lines[0].len() - WANTS.len()].clone()
+    let scheme = ""
+    let cut: Option<u64> = try domain.find("://")
+    if cut is .Some(c) { scheme = domain[0..c].clone(); domain = domain[c + 3..domain.len()].clone(); if scheme.is_empty() { return .None } }
+    if !is_visible(domain) || !scheme.is_empty() && !is_visible(scheme) { return .None }
+    for bad in ["/", "@", "?", "#", "\\"] { if domain.contains(bad) { return .None } }
+    let .Some(who) = blood3.Address.parse(lines[1]) else { return .None }
+    // The standard asks for the checksum.
+    if who.text() != lines[1] || !lines[2].is_empty() { return .None }
+    let statement = lines[3].clone()
+    let at: u64 = 4
+    if !statement.is_empty() { if !lines[4].is_empty() { return .None }; at = 5 }
+    let .Some(uri) = field(lines, mut at, "URI: ") else { return .None }
+    if field(lines, mut at, "Version: ") != .Some("1") || !is_visible(uri) { return .None }
+    let .Some(chain_id) = plain_number(field(lines, mut at, "Chain ID: ") ?? "") else { return .None }
+    let nonce = field(lines, mut at, "Nonce: ") ?? ""
+    if !is_nonce(nonce) { return .None }
+    let .Some(issued) = time_in(field(lines, mut at, "Issued At: ") ?? "") else { return .None }
+    let expires: Option<u64> = .None
+    if field(lines, mut at, "Expiration Time: ") is .Some(s) { expires = time_in(s); if expires is .None { return .None } }
+    let not_before: Option<u64> = .None
+    if field(lines, mut at, "Not Before: ") is .Some(s) { not_before = time_in(s); if not_before is .None { return .None } }
+    let request = ""
+    if field(lines, mut at, "Request ID: ") is .Some(s) { if !s.is_empty() && !is_visible(s) { return .None }; request = s.clone() }
+    let resources: Vec<str> = []
+    if at < lines.len() && lines[at] == "Resources:" {
+        at += 1
+        while field(lines, mut at, "- ") is .Some(s) { if !is_visible(s) { return .None }; resources.push(s.clone()) }
+    }
+    if at != lines.len() { return .None }
+    .Some(SignInMessage { scheme, domain, who, statement, uri, chain_id, nonce, issued, expires, not_before, request, resources })
+}
+
+/// Everything except the signature.
+fn check_words(text: str, door: Door) -> SignInMessage fails { NotSignedIn } {
+    let m = read_sign_in(text) ?? fail .Malformed
+    let cut: Option<u64> = try door.site.find("://")
+    let .Some(c) = cut else { fail .WrongSite }
+    let scheme = door.site[0..c].clone()
+    let domain = door.site[c + 3..door.site.len()].clone()
+    if domain.is_empty() || m.domain != domain || !m.scheme.is_empty() && m.scheme != scheme { fail .WrongSite }
+    // The address has to be on the site too, and `https://example.com.evil.test` or `@evil.test` isn't.
+    if !m.uri.starts_with(door.site) { fail .WrongSite }
+    if m.uri.len() > door.site.len() { let next = m.uri.byte(door.site.len()); if next != '/' && next != '?' && next != '#' { fail .WrongSite } }
+    if m.chain_id != door.chain_id { fail .WrongChain }
+    if !is_nonce(door.nonce) || m.nonce != door.nonce { fail .WrongNonce }
+    if door.who is .Some(a) { if a != m.who { fail .WrongAccount } }
+    if m.issued > door.now && m.issued - door.now > door.slack { fail .TooEarly }
+    if m.not_before is .Some(t) { if door.now < t { fail .TooEarly } }
+    if door.now > m.issued && door.now - m.issued > door.lasts { fail .Expired }
+    if m.expires is .Some(t) { if door.now >= t { fail .Expired } }
+    m
+}
+
+/// Check a sign-in from an ordinary account. Whoever it returns has signed in. It asks nobody, so it refuses
+/// contract wallets: `Node.check_sign_in` takes those too.
+pub fn check_sign_in(text: str, signature: [u8], door: Door) -> SignInMessage fails { NotSignedIn } {
+    let m = check_words(text, door)?
+    if message_signer(text, signature) != .Some(m.who) { fail .BadSignature }
+    m
+}
+
+/// Check a sign-in from an ordinary account or a contract wallet. For a contract wallet your RPC's word is
+/// all there is, so use one you trust: it could let anyone in.
+pub fn Node.check_sign_in(mut n: Node, text: str, signature: [u8], door: Door) -> SignInMessage needs { Wire, std.sys.Clock } fails { NotSignedIn, Trouble } {
+    let m = check_words(text, door)?
+    if m.chain_id != n.chain.id { fail NotSignedIn.WrongChain }
+    if !n.is_signed(m.who, blood3.message_digest(text), signature)? { fail NotSignedIn.BadSignature }
+    m
+}
+
+struct Given { nonce: str, until: u64 }
+
+/// The nonces a server has given out. Each works once. Keep one of these for the whole server, behind a lock
+/// if requests run side by side. Also remember in the visitor's own session which nonce was theirs, or
+/// someone could finish a sign-in that another person started.
+pub struct Nonces { given: Vec<Given>, next: u64, most: u64, lasts: u64 }
+
+/// `lasts` is in seconds. Once `most` are out, giving another forgets the oldest.
+pub fn Nonces.new(lasts: u64 = 600, most: u64 = 100_000) -> Nonces { Nonces { given: [], next: 0, most: std.num.max(most, 1), lasts } }
+
+/// A new nonce, from the system's randomness.
+pub fn Nonces.give(mut n: Nonces, now: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let luck = std.sys.Random.bytes(16)?
+    // Its place goes on the end, so finding it again takes one look.
+    let nonce = "${std.enc.hex_str(luck)}${n.next}"
+    let one = Given { nonce: nonce.clone(), until: now + n.lasts }
+    if n.next < n.given.len() { n.given[n.next] = one } else { n.given.push(one) }
+    n.next = (n.next + 1) % n.most
+    nonce
+}
+
+/// Take a nonce back. True only the first time, and only if it was given out here and hasn't run out.
+pub fn Nonces.take(mut n: Nonces, nonce: str, now: u64) -> bool {
+    if !is_nonce(nonce) || nonce.len() < 33 { return false }
+    let .Some(at) = plain_number(nonce[32..nonce.len()].clone()) else { return false }
+    if at >= n.given.len() || n.given[at].nonce != nonce { return false }
+    n.given[at].nonce = ""
+    now < n.given[at].until
+}

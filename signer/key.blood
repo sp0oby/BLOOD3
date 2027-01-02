@@ -1,0 +1,184 @@
+namespace blood3.signer
+
+/// Why something wasn't signed. None of these ever carry a key, a password or the name of a file.
+@derive(Eq, Show)
+pub enum Error {
+    CantRead, NotAFile, TooBig, OthersCanRead, CantCheckPrivacy,
+    NotAKey, NotAKeystore, TooCostly, OddScrypt, WrongPassword, WrongAddress, NoPassword, NoRandomness,
+    BadTypedData, Faulty,
+    NoChain, NoRecipient, TwoDestinations, NoCode, BadData, BadNonce, TipTooHigh, NoAccessList, TooMuch,
+    OverValueLimit, OverFeeLimit, BadLimit,
+    MixedFees,
+    WrongChain { signed_for: u64, node: u64 },
+}
+
+/// The same in words, for the person at the keyboard.
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .CantRead => "Can't open the key or password file.",
+        .NotAFile => "The key or password must be in an ordinary file.",
+        .TooBig => "That file is far too big to be a key or a password.",
+        .OthersCanRead => "Other people on this computer can read that file. Run chmod 600 on it.",
+        .CantCheckPrivacy => "Can't check who else can read that file on this system. Use an encrypted keystore and type the password.",
+        .NotAKey => "That isn't a private key: it must be 64 hex digits, and not zero or past the curve's end.",
+        .NotAKeystore => "That isn't a keystore file this understands (version 3, aes-128-ctr, scrypt or pbkdf2).",
+        .TooCostly => "The keystore asks for more memory or work than this allows. If it's really yours, save it again with ordinary settings.",
+        .OddScrypt => "The keystore uses scrypt settings that RFC 7914 rules out. Export the key again from the program that made it.",
+        .WrongPassword => "Wrong password, or the keystore file was changed.",
+        .WrongAddress => "The key isn't the one for the address in the keystore, or the one asked for.",
+        .NoPassword => "No password was typed. If there's no terminal here, use a password file.",
+        .NoRandomness => "The system gave no random numbers.",
+        .BadTypedData => "The typed data doesn't fit its types, or names no chain.",
+        .Faulty => "The signature came out wrong, so it was thrown away. Nothing was signed.",
+        .NoChain => "Say which chain the transaction is for.",
+        .NoRecipient => "The transaction has no recipient. If it's meant to deploy a contract, say so with creates.",
+        .TwoDestinations => "A deployment can't have a recipient.",
+        .NoCode => "A deployment needs code.",
+        .BadData => "An argument of the call doesn't fit its Solidity type.",
+        .BadNonce => "That nonce can never be used.",
+        .TipTooHigh => "The tip is higher than the most you'd pay.",
+        .NoAccessList => "A legacy transaction can't carry an access list.",
+        .TooMuch => "The amount and the fee together are more than any account can hold.",
+        .OverValueLimit => "The amount is over the limit this program set.",
+        .BadLimit => "A limit isn't a plain number of coins, such as 0.01.",
+        .OverFeeLimit => "The fee could go over the limit this program set.",
+        .MixedFees => "The call sets its own fees, and they don't fit the kind of transaction asked for.",
+        .WrongChain { signed_for, node } => "This was signed for chain $signed_for, but the node is on chain $node. It was not sent.",
+    }
+}
+
+/// A private key that is ready to sign. It is linear: Blood won't compile a program that copies it, or that forgets to
+/// `close` it. It can't be printed, compared or turned into JSON, and nothing here gives its bytes back.
+pub linear struct Key {
+    priv secret: std.crypto.Secret<[u8; 32]>,
+    /// Random, and only for this run. It changes the steps signing takes, not the signatures.
+    priv blind: std.crypto.Secret<[u8; 32]>,
+    priv public: [u8; 64],
+    priv address: blood3.Address,
+}
+
+/// Whose key it is.
+pub fn Key.address(key: Key) -> blood3.Address { key.address }
+
+/// Wipe the key from memory. `defer key.close()` right after opening it does this on every ordinary way out.
+pub fn Key.close(move key: Key) {
+    let Key { secret, blind, public, address } = key
+    secret.wipe()
+    blind.wipe()
+}
+
+/// Make a key from 32 bytes you already have, and wipe them. For secrets that come from somewhere this can't read.
+pub fn take_key(mut bytes: Vec<u8>) -> Key needs { std.sys.Random } fails { Error } {
+    defer std.crypto.Wipe.wipe_in_place(mut bytes)
+    if bytes.len() != 32 { fail .NotAKey }
+    let raw: [u8; 32] = [0; 32]
+    for i in 0..32u64 { raw[i] = bytes[i] }
+    key_from(mut raw)?
+}
+
+/// `raw` is wiped whatever happens.
+priv fn key_from(mut raw: [u8; 32]) -> Key needs { std.sys.Random } fails { Error } {
+    let secret = std.crypto.Secret.from_mut<[u8; 32]>(mut raw)
+    errdefer secret.wipe()
+    let luck: Option<Vec<u8>> = try std.sys.Random.bytes(32)
+    let .Some(bytes) = luck else { fail .NoRandomness }
+    if bytes.len() != 32 { fail .NoRandomness }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32u64 { seed[i] = bytes[i] }
+    std.crypto.Wipe.wipe_in_place(mut bytes)
+    let blind = std.crypto.Secret.from_mut<[u8; 32]>(mut seed)
+    errdefer blind.wipe()
+    let .Some(public) = blood3.curve.public_key(secret.expose_bytes(), blind.expose_bytes()) else { fail .NotAKey }
+    let .Some(who) = blood3.curve.address_of(public) else { fail .Faulty }
+    Key { secret: move secret, blind: move blind, public, address: blood3.Address { bytes: who } }
+}
+
+/// 64 hex digits, with or without 0x and space around them. It doesn't branch on what the digits are.
+priv fn key_from_hex(text: [u8]) -> Key needs { std.sys.Random } fails { Error } {
+    let from: u64 = 0
+    let end = text.len
+    while from < end && is_space(text[from]) { from += 1 }
+    while end > from && is_space(text[end - 1]) { end -= 1 }
+    if end - from == 66 && text[from] == '0' && text[from + 1] | 32 == 'x' { from += 2 }
+    if end - from != 64 { fail .NotAKey }
+    let raw: [u8; 32] = [0; 32]
+    let wrong: u64 = 0
+    for i in 0..32u64 {
+        let (high, a) = hex_digit(text[from + 2 * i])
+        let (low, b) = hex_digit(text[from + 2 * i + 1])
+        raw[i] = (high << 4 | low).to_u8()
+        wrong = wrong | a | b
+    }
+    if wrong != 0 { std.mem.volatile_zero(mut raw); fail .NotAKey }
+    key_from(mut raw)?
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\r' || b == '\t' }
+
+/// The digit's value, and 1 if it isn't one.
+@overflow(wrap)
+priv fn hex_digit(c: u8) -> (u64, u64) {
+    let n = c.to_u64() - 48
+    let a = (c | 32).to_u64() - 97
+    let number = std.crypto.ct_borrow_u64(n, 10, n - 10)
+    let letter = std.crypto.ct_borrow_u64(a, 6, a - 6);
+    (std.crypto.ct_select_u64(number, n, a + 10) & 15, (number | letter) ^ 1)
+}
+
+// Where keys come from, safest first.
+
+/// Opens an encrypted keystore, such as `cast wallet import` and geth make, and asks for its password without showing it.
+/// Say whose key it should be with `expect`. cast writes no address in its files, so nothing else would notice a damaged one.
+pub fn open_keystore(path: str, expect: Option<blood3.Address> = .None) -> Key needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Random } fails { Error } {
+    let file = read_file(path, false)?
+    let asked: Option<std.bytes.Bytes> = try std.sys.Tty.prompt_no_echo("Keystore password: ", 1024)
+    let .Some(password) = asked else { fail .NoPassword }
+    defer password.zeroize()
+    unlock(file.view_of(), password.view_of(), expect)?
+}
+
+/// The same for a program with nobody at the keyboard. The password is the first line of a file only you can read.
+pub fn open_keystore_with(path: str, password_path: str, expect: Option<blood3.Address> = .None) -> Key needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let file = read_file(path, false)?
+    let password = read_file(password_path, true)?
+    defer password.zeroize()
+    let line = password.view_of()
+    let end: u64 = 0
+    while end < line.len && line[end] != '\n' && line[end] != '\r' { end += 1 }
+    unlock(file.view_of(), line[0..end], expect)?
+}
+
+/// Opens a file with the bare key in it, as 64 hex digits. Anyone who gets the file has the key, so only you may be able
+/// to read it.
+pub fn open_key_file(path: str) -> Key needs { std.sys.Fs, std.sys.Random } fails { Error } {
+    let text = read_file(path, true)?
+    defer text.zeroize()
+    key_from_hex(text.view_of())?
+}
+
+/// The weakest way: an environment variable, for build servers that offer nothing better. Other programs of yours can
+/// read it, it is passed on to every program you start, and it can't be wiped.
+pub fn open_key_env(name: str) -> Key needs { std.sys.Env, std.sys.Random } fails { Error } {
+    let .Some(text) = std.sys.Env.var_bytes(name) else { fail .NotAKey }
+    defer text.zeroize()
+    key_from_hex(text.view_of())?
+}
+
+const MAX_FILE: u64 = 65536
+
+/// It looks at the file it has open, so nobody can swap it between the check and the read.
+priv fn read_file(path: str, secret: bool) -> std.bytes.Bytes needs { std.sys.Fs } fails { Error } {
+    let opened: Option<std.os.Fd> = try std.sys.Fs.open(path, .ReadNonBlock)
+    let .Some(fd) = opened else { fail .CantRead }
+    defer std.sys.Fs.close_quiet(move fd)
+    let seen: Option<std.sys.Stat> = try std.sys.Fs.stat_fd(fd)
+    let .Some(st) = seen else { fail .CantRead }
+    if st.kind != .File { fail .NotAFile }
+    if secret {
+        if std.os.target() is .Windows { fail .CantCheckPrivacy }
+        if st.mode & 0o077 != 0 { fail .OthersCanRead }
+    }
+    if st.len > MAX_FILE { fail .TooBig }
+    let got: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded_fd(fd, MAX_FILE)
+    got ?? fail .CantRead
+}

@@ -1,0 +1,77 @@
+/// Made from erc721.json by Blood3. Don't edit it: run the command again when the contract changes.
+namespace collection.nft
+
+/// The contract at one address.
+@derive(Copy, Eq, Show)
+pub struct Contract { at: blood3.Address }
+
+pub fn at(address: blood3.Address) -> Contract { Contract { at: address } }
+
+/// `name() view returns (string)`
+pub fn Contract.name(c: Contract) -> blood3.Read<str> {
+    blood3.Read { to: c.at, data: blood3.call_data("name()", [], []), answer: answer_name }
+}
+
+fn take_name(data: Vec<u8>) -> str fails { blood3.BadData } {
+    let all = blood3.decode([.Text], data)?
+    let out0 = blood3.as_text(all[0])?
+    out0
+}
+
+fn answer_name(move data: Vec<u8>) -> Option<str> {
+    let out: Option<str> = try take_name(data)
+    out
+}
+
+/// `ownerOf(uint256) view returns (address)`
+pub fn Contract.owner_of(c: Contract, token_id: uint.U256) -> blood3.Read<blood3.Address> {
+    blood3.Read { to: c.at, data: blood3.call_data("ownerOf(uint256)", [.Uint { bits: 256 }], [blood3.Value.Number { v: token_id }]), answer: answer_owner_of }
+}
+
+fn take_owner_of(data: Vec<u8>) -> blood3.Address fails { blood3.BadData } {
+    let all = blood3.decode([.Address], data)?
+    let out0 = blood3.as_address(all[0])?
+    out0
+}
+
+fn answer_owner_of(move data: Vec<u8>) -> Option<blood3.Address> {
+    let out: Option<blood3.Address> = try take_owner_of(data)
+    out
+}
+
+/// The event `Transfer(address,address,uint256)`.
+@derive(Eq, Show)
+pub struct Transfer {
+    from_: blood3.Address,
+    to: blood3.Address,
+    token_id: uint.U256,
+}
+
+fn take_transfer_event(log: blood3.Log) -> Transfer fails { blood3.BadData } {
+    if log.topics.len() != 4 || log.topics[0] != blood3.topic("Transfer(address,address,uint256)") { fail blood3.BadData {} }
+    let from_ = blood3.as_address(blood3.decode([.Address], log.topics[1])?[0])?
+    let to = blood3.as_address(blood3.decode([.Address], log.topics[2])?[0])?
+    let token_id = blood3.as_u256(blood3.decode([.Uint { bits: 256 }], log.topics[3])?[0])?
+    Transfer { from_, to, token_id }
+}
+
+fn read_transfer_event(move log: blood3.Log) -> Option<Transfer> {
+    let one: Option<Transfer> = try take_transfer_event(log)
+    one
+}
+
+/// Past `Transfer` events, for `Link.past`. Pass `.None` for a value that can be anything.
+pub fn Contract.transfer_search(c: Contract, from_: Option<blood3.Address>, to: Option<blood3.Address>, token_id: Option<uint.U256>) -> blood3.Search<Transfer> {
+    blood3.Search { at: c.at, topics: [.Some(blood3.topic("Transfer(address,address,uint256)")), if from_ is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if to is .Some(x) { blood3.topic_of(.Address, blood3.Value.Address { v: x }) } else { .None }, if token_id is .Some(x) { blood3.topic_of(.Uint { bits: 256 }, blood3.Value.Number { v: x }) } else { .None }], read: read_transfer_event }
+}
+
+/// Every `Transfer` event this contract left in `logs`.
+pub fn Contract.transfer_events(c: Contract, logs: Vec<blood3.Log>) -> Vec<Transfer> {
+    let out: Vec<Transfer> = []
+    for log in logs {
+        if log.address != c.at { continue }
+        let one: Option<Transfer> = try take_transfer_event(log)
+        if one is .Some(event) { out.push(event.clone()) }
+    }
+    out
+}

@@ -1,0 +1,148 @@
+namespace blood3.node
+
+// Each of these is a way in that has to stay shut.
+
+const NOW: u64 = 1798826700
+fn door() -> Door { Door { site: "https://example.com", chain_id: 1, nonce: "abcdef1234567890", now: NOW } }
+fn sig() -> Vec<u8> { bytes(SIGN_IN_SIG) }
+fn why(text: str, signature: [u8], d: Door) -> str { try { "in ${check_sign_in(text, signature, d)?.who}" } catch { e => "$e".replace("NotSignedIn.", "") } }
+
+test "recovering who signed matches cast" {
+    let good = bytes(HELLO_SIG)
+    assert message_signer("héllo Blood", good) == .Some(a(ANN))
+    assert message_signer("hello Blood", good) != .Some(a(ANN))
+    let t = blood3.permit(a("0x5FbDB2315678afecb367f032d93F642f64180aa3"), "Coin", "1", 31337, a(ANN), bo(), big("100000000000000000000"), n(0), 1798830000)
+    assert typed_signer(t, bytes(PERMIT_SIG)) == .Some(a(ANN))
+    t.domain.chain_id = 1
+    assert typed_signer(t, bytes(PERMIT_SIG)) != .Some(a(ANN))
+}
+
+test "signatures in any but their one proper form are refused" {
+    let good = bytes(HELLO_SIG)
+    // The twin is a valid signature for the same account everywhere that doesn't look.
+    assert message_signer("héllo Blood", bytes(HELLO_TWIN)) is .None
+    for v in [0u8, 1, 2, 26, 29, 30, 37, 38, 255] { let b = good.clone(); b[64] = v; assert message_signer("héllo Blood", b) is .None }
+    let short = good[0..64].to_vec()
+    let long = good.clone()
+    long.push(0)
+    let none: Vec<u8> = []
+    for b in [none, short, long] { assert message_signer("héllo Blood", b) is .None }
+    // r and s of zero, and past the end of the group.
+    for at in [0u64, 32u64] { for fill in [0u8, 255u8] { let b = good.clone(); for i in at..at + 32 { b[i] = fill }; assert message_signer("héllo Blood", b) is .None } }
+    assert signer(blood3.message_digest("héllo Blood")[0..31], good) is .None
+}
+
+test "changing any bit of a signature changes who it's from" {
+    for i in 0..65u64 { let b = bytes(HELLO_SIG); b[i] = b[i] ^ (1 << (i % 8)).to_u8(); assert message_signer("héllo Blood", b) != .Some(a(ANN)) }
+}
+
+test "signing in" {
+    assert why(SIGN_IN, sig(), door()) == "in $ANN"
+    assert why(SIGN_IN, sig(), Door { who: .Some(a(ANN)), ..door() }) == "in $ANN"
+    let m = check_sign_in(FULL, bytes(FULL_SIG), Door { site: "https://example.com:8443", chain_id: 8453, nonce: "32891756aBcDeF", now: NOW })?
+    assert m.scheme == "https" && m.domain == "example.com:8443" && m.statement == "" && m.request == "r-1" && m.resources.len() == 2
+    assert m.issued == 1798826400 && m.expires == .Some(1798830000) && m.not_before == .Some(1798826410)
+}
+
+test "a message this library writes is one it reads" {
+    for s in [blood3.SignIn { nonce: "abcdef1234567890" }, blood3.SignIn { nonce: "abcdef1234567890", statement: "Héllo. URI: https://evil.test", lasts: 60 }] {
+        let text = blood3.sign_in_text(s, a(ANN), "localhost:4173", "http://localhost:4173/", 31337, NOW) ?? ""
+        let .Some(m) = read_sign_in(text) else { fail std.NotFound {} }
+        assert m.domain == "localhost:4173" && m.uri == "http://localhost:4173/" && m.statement == s.statement && m.issued == NOW && m.who == a(ANN)
+    }
+}
+
+test "a sign-in for somewhere, sometime or someone else" {
+    for site in ["https://evil.test", "http://example.com", "https://example.co", "https://www.example.com", "https://example.com:443", "https://EXAMPLE.com", "https://example.com/", "example.com", "", "https://"] { assert why(SIGN_IN, sig(), Door { site: site.clone(), ..door() }) == "WrongSite" }
+    assert why(SIGN_IN, sig(), Door { chain_id: 8453, ..door() }) == "WrongChain"
+    for nonce in ["abcdef1234567891", "ABCDEF1234567890", "abcdef12345678900", "abcdef123456789", ""] { assert why(SIGN_IN, sig(), Door { nonce: nonce.clone(), ..door() }) == "WrongNonce" }
+    assert why(SIGN_IN, sig(), Door { who: .Some(bo()), ..door() }) == "WrongAccount"
+    // It runs out on the second it says, and sooner if the server says so.
+    assert why(SIGN_IN, sig(), Door { now: 1798829999, ..door() }) == "in $ANN"
+    assert why(SIGN_IN, sig(), Door { now: 1798830000, ..door() }) == "Expired"
+    assert why(SIGN_IN, sig(), Door { lasts: 299, ..door() }) == "Expired"
+    assert why(SIGN_IN, sig(), Door { now: 1798826400 - 121, ..door() }) == "TooEarly" && why(SIGN_IN, sig(), Door { now: 0, ..door() }) == "TooEarly"
+    assert why(FULL, bytes(FULL_SIG), Door { site: "https://example.com:8443", chain_id: 8453, nonce: "32891756aBcDeF", now: 1798826409 }) == "TooEarly"
+}
+
+test "a signature that isn't for this message, or isn't this account's" {
+    assert why(SIGN_IN, bytes(FULL_SIG), door()) == "BadSignature"
+    assert why(SIGN_IN.replace(ANN, bo().text()), sig(), door()) == "BadSignature"
+    assert why(SIGN_IN.replace("drops", "drop"), sig(), door()) == "BadSignature"
+    assert why(SIGN_IN.replace("19:00:00Z", "19:30:00Z"), sig(), door()) == "BadSignature"
+    assert why(SIGN_IN, sig()[0..64].to_vec(), door()) == "BadSignature" && why(SIGN_IN, [], door()) == "BadSignature"
+}
+
+/// The good message with one thing swapped. It must not be read at all.
+fn broken(from: str, to: str) -> bool { let t = SIGN_IN.replace(from, to); t != SIGN_IN && read_sign_in(t) is .None && why(t, sig(), door()) == "Malformed" }
+
+test "newlines, lookalike fields and loose layouts" {
+    // A statement that tries to start the fields early.
+    assert broken("your drops.", "your drops.\nURI: https://evil.test") && broken("your drops.", "your drops.\n\nURI: https://evil.test")
+    assert broken("your drops.", "your drops.\r") && broken("\n", "\r\n") && broken("your drops.", "a\u{0}b") && broken("your drops.", "a\tb")
+    // The same field twice, out of order, missing, or spelled nearly right.
+    assert broken("Nonce: abcdef1234567890", "Nonce: abcdef1234567890\nNonce: abcdef1234567890") && broken("\nVersion: 1\nChain ID: 1", "\nChain ID: 1\nVersion: 1")
+    assert broken("\nVersion: 1", "") && broken("\nNonce: abcdef1234567890", "") && broken("\nIssued At: 2027-01-01T18:00:00Z", "")
+    for p in [("URI: ", "URL: "), ("URI: ", "uri: "), ("URI: ", "URI:"), ("URI: ", "URI:  "), ("URI: ", " URI: "), ("Chain ID", "Chain Id"), ("Nonce: ", "N\u{43e}nce: "), ("Nonce: ", "Nonce:\u{a0}"), ("Version: 1", "Version: 2"), ("Version: 1", "Version: 1 "), ("wants you", "want you"), ("Expiration Time", "Expiry Time"), ("account:", "account: "), (ANN, a(ANN).lower()), (ANN, "$ANN "), (ANN, "0x70997970C51812dc3A010C7d01b50e0d17dc79c8")] { assert broken(p.0, p.1) }
+    assert read_sign_in("$SIGN_IN\n") is .None && read_sign_in("\n$SIGN_IN") is .None && read_sign_in("$SIGN_IN\nFoo: 1") is .None && read_sign_in("") is .None
+    // Numbers, nonces and times with more than one way to write them.
+    for c in ["01", "+1", "0x1", "1e0", "", "-1", "99999999999999999999", "1 "] { assert broken("Chain ID: 1", "Chain ID: $c") }
+    for x in ["short12", "abcdef12 4567890", "abcdef1234567890\u{e9}", "abcdef_1234567890"] { assert broken("abcdef1234567890", x) }
+    for t in ["2027-01-01", "2027-01-01T18:00:00", "2027-02-30T18:00:00Z", "2027-01-01t18:00:00z", "2027-01-01T25:00:00Z", "1798826400", "2027-01-01 18:00:00Z", "1969-01-01T00:00:00Z", "9999-01-01T00:00:00Z"] { assert broken("2027-01-01T18:00:00Z", t) }
+    // Sites that only look right.
+    for d in ["https://good.test/@example.com", "a@example.com", "example.com/x", "example.com#", "exa mple.com", "ex\u{430}mple.com", "://example.com", "a://b://example.com"] { assert broken("example.com wants", "$d wants") }
+    for u in ["https://example.com.evil.test/", "https://example.com@evil.test/", "https://evil.test/https://example.com", "http://example.com/", "https://example.com:8443/", "//example.com/"] { assert why(SIGN_IN.replace("URI: https://example.com/", "URI: $u"), sig(), door()) == "WrongSite" }
+    assert why(SIGN_IN.replace("example.com wants", "http://example.com wants"), sig(), door()) == "WrongSite"
+    let long = SIGN_IN.replace("your drops.", std.text.join(Vec.filled<str>(9000, "a"), ""))
+    assert read_sign_in(long) is .None
+}
+
+test "a nonce works once" {
+    provide { std.sys.Random.Live } {
+        let all = Nonces.new(600, 3)
+        let one = all.give(NOW)?
+        let two = all.give(NOW)?
+        assert one != two && is_nonce(one)
+        assert !all.take("${one}0", NOW) && !all.take(one[0..32].clone(), NOW)
+        assert all.take(one, NOW) && !all.take(one, NOW)
+        // Too late, and then gone for good.
+        assert !all.take(two, NOW + 600) && !all.take(two, NOW)
+        for bad in ["", "00000000000000000000000000000000", "000000000000000000000000000000000", "0000000000000000000000000000000099", "00000000000000000000000000000000x", "00000000000000000000000000000000\u{e9}"] { assert !all.take(bad, NOW) }
+        // Only three fit, so the oldest gives way.
+        let old = all.give(NOW)?
+        for _ in 0..3u64 { let _ = all.give(NOW)? }
+        assert !all.take(old, NOW) && all.given.len() == 3
+    }
+}
+
+test "a door with an empty nonce lets nobody in" { assert why(SIGN_IN, sig(), Door { nonce: "", ..door() }) == "WrongNonce" }
+
+test "messages with random damage never stop the server" (seed: u64) {
+    let d = Dice { state: seed | 1 }
+    let b = std.bytes.of_str(FULL)
+    for _ in 0..1 + d.roll(4) { let at = d.roll(b.len()); b[at] = d.roll(256).to_u8() }
+    if d.roll(3) == 0 { b = b[0..d.roll(b.len())].to_vec() }
+    let t: Option<str> = try std.text.from_utf8(b)
+    if t is .Some(text) { if text != FULL { let said = why(text, bytes(FULL_SIG), Door { site: "https://example.com:8443", chain_id: 8453, nonce: "32891756aBcDeF", now: NOW }); assert !said.starts_with("in") } }
+}
+
+fn code_at(code: str) -> Canned { canned("eth_getCode", "\"$code\"") }
+
+test "contract wallets" {
+    let yes_word = "\"0x1626ba7e00000000000000000000000000000000000000000000000000000000\""
+    let d = blood3.message_digest("hi")
+    // An ordinary account never costs a question.
+    provide { Script([.Break { fault: .Slow }]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.is_message_signed(a(ANN), "héllo Blood", bytes(HELLO_SIG))? && Tape.asked().is_empty() }
+    provide { Script([good([code_at("0x01"), canned("eth_call", yes_word)])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert node.is_signed(bo(), d, [1, 2, 3])? && !node.is_signed(bo(), d, [])? && !node.is_signed(bo(), d[0..31].to_vec(), [1])? && !node.is_signed(blood3.ZERO_ADDRESS, d, [1])?
+        assert !node.is_signed(bo(), d, Vec.filled<u8>(20_000, 1))?
+    }
+    // No code, no contract, whatever the call says.
+    provide { Script([good([code_at("0x"), canned("eth_call", yes_word)])]), std.sys.Clock.Test } { let node = Node.new(one()); assert !node.is_signed(bo(), d, [1, 2, 3])? }
+    for no in ["\"0x\"", "\"0x1626ba7e\"", "\"0x0000000000000000000000000000000000000000000000000000000000000001\"", "\"0x1626ba7e00000000000000000000000000000000000000000000000000000001\"", "\"0xffffffff00000000000000000000000000000000000000000000000000000000\""] {
+        provide { Script([good([code_at("0x01"), canned("eth_call", no)])]), std.sys.Clock.Test } { let node = Node.new(one()); assert !node.is_signed(bo(), d, [1, 2, 3])? }
+    }
+    // When the RPC can't be reached the answer is trouble, not a yes or a no.
+    provide { Script([good([]), .Break { fault: .Slow }]), std.sys.Clock.Test } { let node = Node.new(one()); let got: Option<bool> = try node.is_signed(bo(), d, [1]); assert got is .None }
+}

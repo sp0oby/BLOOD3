@@ -1,0 +1,7 @@
+/// Blood3 for programs without a browser: bots, indexers, command-line tools and servers.
+/// Pages don't use it. It never holds a key.
+Package {
+    name: "blood3.node"
+    version: "0.6.0"
+    deps: [Dep { name: "blood3" }, Dep { name: "blood3.curve" }, Dep { name: "uint", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

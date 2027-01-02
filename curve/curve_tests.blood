@@ -1,0 +1,123 @@
+namespace blood3.curve
+
+fn b(s: str) -> Vec<u8> { let v: Option<Vec<u8>> = try std.enc.hex_decode_vec(s); v ?? [] }
+fn text(a: Limbs) -> str { let out: [u8; 32] = [0; 32]; write32(a, mut out); std.enc.hex_str(out) }
+fn rows(s: str) -> Vec<Vec<str>> { let out: Vec<Vec<str>> = []; for l in s.lines() { if !l.is_empty() { out.push(l.split(" ")) } }; out }
+fn random(seed: u64, n: u64) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str("$seed $n")) }
+fn sum(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s))) }
+
+test "signatures match RFC 6979 and noble-curves" {
+    let all = rows(SIGNED)
+    assert all.len() == 64
+    for row in all {
+        let secret = b(row[0])
+        let .Some(public) = public_key(secret, [1, 2, 3]) else { fail std.NotFound {} }
+        let .Some(s) = sign(b(row[1]), secret, public, [4, 5]) else { fail std.NotFound {} }
+        assert "0${s.recovery}${std.enc.hex_str(s.r)}${std.enc.hex_str(s.s)}" == row[2]
+        assert verify(b(row[1]), s.r, s.s, public)
+    }
+}
+
+test "the first vector is the one everybody publishes" {
+    assert rows(SIGNED)[0][2].ends_with("934b1ea10a4b3c1757e2b0c017d0b6143ce3c9a7e6a4a49860d7a6ab210ee3d82442ce9d2b916064108014783e923ec36b49743e2ffa1c4496f01a512aafd9e5")
+}
+
+test "Wycheproof's traps" {
+    let good: u64 = 0
+    for row in rows(WYCHEPROOF) {
+        let ok = verify(b(row[0]), b(row[1]), b(row[2]), b(row[3]), true)
+        assert ok == (row[4] == "valid")
+        // If it's real, recovery finds the same key under one of the four ids. If not, under none.
+        let found = false
+        for id in 0..4u64 { if recover(b(row[0]), b(row[1]), b(row[2]), id, true) is .Some(k) { if std.enc.hex_str(k) == row[3] { found = true } } }
+        assert found == ok
+        if ok { good += 1 }
+    }
+    assert good > 50
+}
+
+test "arithmetic at the edges matches Python" {
+    let field = ""
+    let scalar = ""
+    for x in EDGES {
+        for y in EDGES {
+            let p = read32(b(x))
+            let q = read32(b(y))
+            for v in [p, fe_add(p, q), fe_sub(p, q), fe_mul(p, q), fe_mul21(p), fe_inverse(p)] { field.push(text(settle(v))) }
+            p = sc_settle(p)
+            q = sc_settle(q)
+            for v in [p, sc_add(p, q), sc_sub(p, q), sc_mul(p, q), sc_inverse(p)] { scalar.push(text(v)) }
+        }
+    }
+    assert sum(field) == FIELD_SUM && sum(scalar) == SCALAR_SUM
+}
+
+test "small and large multiples of G match Python" {
+    let all = ""
+    for negative in [false, true] {
+        for i in 1..33u64 {
+            let k = Limbs { v: [i, 0, 0, 0] }
+            if negative { k = sc_sub(ZERO, k) }
+            let secret: [u8; 32] = [0; 32]
+            write32(k, mut secret)
+            let .Some(p) = public_key(secret) else { fail std.NotFound {} }
+            all.push(std.enc.hex_str(p))
+        }
+    }
+    assert sum(all) == POINT_SUM
+}
+
+test "the table of points is right" {
+    let made = build_comb()
+    for c in 0..4u64 { for d in 0..15u64 { assert made[c][d].x.v == COMB[c][d].x.v && made[c][d].y.v == COMB[c][d].y.v } }
+}
+
+test "sign, check and recover" (seed: u64) {
+    let secret = random(seed, 1)
+    let digest = random(seed, 2)
+    let .Some(public) = public_key(secret, random(seed, 3)) else { fail std.NotFound {} }
+    assert is_public_key(public) && public_key(secret) == .Some(public)
+    let .Some(s) = sign(digest, secret, public, random(seed, 4)) else { fail std.NotFound {} }
+    assert sign(digest, secret, public) == .Some(s.clone())
+    assert recover(digest, s.r, s.s, s.recovery) == .Some(public) && verify(digest, s.r, s.s, public)
+    assert signer_of(digest, s.r, s.s, s.recovery) == address_of(public)
+    assert !verify(random(seed, 5), s.r, s.s, public)
+    // The twin with a high s is only taken when asked for.
+    let twin: [u8; 32] = [0; 32]
+    write32(sc_sub(ZERO, read32(s.s)), mut twin)
+    assert recover(digest, s.r, twin, s.recovery ^ 1) is .None && !verify(digest, s.r, twin, public)
+    assert recover(digest, s.r, twin, s.recovery ^ 1, true) == .Some(public) && verify(digest, s.r, twin, public, true)
+    // Extra entropy gives another signature that is just as good.
+    let .Some(other) = sign(digest, secret, public, [], random(seed, 6)) else { fail std.NotFound {} }
+    assert other.r != s.r && verify(digest, other.r, other.s, public)
+    // One wrong bit anywhere is enough.
+    let bent = public
+    bent[(seed % 64)] = bent[(seed % 64)] ^ 1
+    assert !verify(digest, s.r, s.s, bent) && sign(digest, secret, bent) is .None
+}
+
+test "keys out of range are refused" {
+    let n = b("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")
+    for bad in [Vec.filled<u8>(32, 0), n, Vec.filled<u8>(32, 255), [], [1], Vec.filled<u8>(33, 1)] {
+        assert public_key(bad) is .None && sign(Vec.filled<u8>(32, 1), bad, Vec.filled<u8>(64, 1)) is .None
+    }
+}
+
+/// Random bytes, often of the wrong length.
+fn junk(seed: u64, n: u64) -> Vec<u8> {
+    let sizes: Vec<u64> = [0, 1, 31, 32, 32, 33, 64, 65]
+    let size = sizes[random(seed, n)[0].to_u64() % 8]
+    let out: Vec<u8> = []
+    for i in 0..size { out.push(random(seed, n * 100 + i / 32)[i % 32]) }
+    out
+}
+
+test "nonsense gets an answer, not a crash" (seed: u64) {
+    let digest = junk(seed, 1)
+    let r = junk(seed, 2)
+    let s = junk(seed, 3)
+    let public = junk(seed, 4)
+    let _ = recover(digest, r, s, seed % 6, true)
+    let _ = address_of(public)
+    assert !verify(digest, r, s, public, true)
+}

@@ -1,0 +1,372 @@
+namespace blood3.signer
+
+fn h(s: str) -> Vec<u8> { let v: Option<Vec<u8>> = try std.enc.hex_decode_vec(if s == "-" { "" } else { s }); v ?? [] }
+fn num(s: str) -> uint.U256 { let v: Option<uint.U256> = try uint.U256.parse_dec(s); v ?? uint.U256.ZERO }
+fn n64(s: str) -> u64 { let v: Option<u64> = try std.num.parse_u64(s); v ?? 0 }
+fn addr(s: str) -> blood3.Address { blood3.Address.from_bytes(h(s)) ?? blood3.ZERO_ADDRESS }
+fn rows(s: str) -> Vec<Vec<str>> { let out: Vec<Vec<str>> = []; for l in s.lines() { if !l.is_empty() { out.push(l.split(" ")) } }; out }
+fn random(seed: u64, n: u64) -> Vec<u8> { std.crypto.sha256(std.bytes.of_str("$seed $n")).to_vec() }
+
+/// anvil's first account, which the whole world knows.
+const ANVIL: str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+const ANVIL_ADDRESS: str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+fn ann() -> blood3.Address { addr("70997970c51812dc3a010c7d01b50e0d17dc79c8") }
+fn wei(n: u64) -> uint.U256 { uint.U256.from_u64(n) }
+fn plain() -> Tx { Tx { chain: 31337, nonce: 7, gas: 21000, fee: .Market { most: wei(20), tip: wei(1) }, to: .Some(ann()), value: wei(5) } }
+
+fn key_of(hex: str) -> Key needs { std.sys.Random } fails { Error } {
+    let bytes = h(hex)
+    take_key(mut bytes)?
+}
+
+fn tx_of(f: Vec<str>) -> Tx {
+    let fee = match f[1] { "2" => Fee.Market { most: num(f[5]), tip: num(f[6]) }, "1" => Fee.Fixed { price: num(f[5]) }, _ => Fee.Legacy { price: num(f[5]) } }
+    let t = Tx { chain: n64(f[2]), nonce: n64(f[3]), gas: n64(f[4]), fee, creates: f[7] == "-", to: if f[7] == "-" { .None } else { .Some(addr(f[7])) }, value: num(f[8]), data: h(f[9]) }
+    if f[10] != "-" {
+        for one in f[10].split(";") {
+            let p = one.split(":")
+            let slots: Vec<Vec<u8>> = []
+            if !p[1].is_empty() { for s in p[1].split(",") { slots.push(h(s)) } }
+            t.access.push(Access { at: addr(p[0]), slots })
+        }
+    }
+    t
+}
+
+test "transactions match viem and cast, byte for byte" {
+    provide { std.sys.Random.Live } {
+        let all = rows(TXS)
+        assert all.len() == 23
+        for f in all {
+            let key = key_of(f[0])?
+            defer key.close()
+            let t = tx_of(f)
+            let s = sign_tx(key, t, free())?
+            assert blood3.hex(s.raw) == f[11] && blood3.hex(s.hash) == f[12]
+            let .Some(back) = read_tx(s.raw) else { fail std.NotFound {} }
+            assert back.tx == t && back.from == key.address() && back.hash == s.hash
+        }
+    }
+}
+
+test "messages and typed data match viem and cast" {
+    provide { std.sys.Random.Live } {
+        let key = key_of(ANVIL)?
+        defer key.close()
+        assert key.address().text() == ANVIL_ADDRESS
+        for f in rows(MESSAGES) {
+            assert blood3.hex(sign_message(key, h(f[0]).to_str()?)?) == f[1]
+            assert blood3.hex(sign_bytes(key, h(f[0]))?) == f[1]
+        }
+        let coin = addr("5fbdb2315678afecb367f032d93f642f64180aa3")
+        let p = blood3.permit(coin, "Coin", "1", 31337, ann(), ann(), wei(100), wei(0), 1798830000)
+        let got = sign_typed(key, p)?
+        assert blood3.hex(got) == PERMIT && blood3.split_signature(got) is .Some(_)
+        p.domain.chain_id = 0
+        assert (try sign_typed(key, p)) == .Err(.BadTypedData)
+        p.domain.chain_id = 1
+        p.message[0] = blood3.of_text("not an address")
+        assert (try sign_typed(key, p)) == .Err(.BadTypedData)
+    }
+}
+
+// Guard rails.
+
+/// No limits at all.
+fn free() -> Limits { Limits { value: uint.U256.MAX, fee: uint.U256.MAX } }
+fn refused(t: Tx, limits: Limits) -> Option<Error> { (try t.check(limits)).err() }
+
+test "mistakes are caught before anything is signed" {
+    let free = free()
+    assert refused(plain(), free) is .None
+    let t = plain(); t.chain = 0
+    assert refused(t, free) == .Some(.NoChain)
+    t = plain(); t.chain = std.u64.MAX
+    assert refused(t, free) == .Some(.NoChain)
+    t = plain(); t.to = .None
+    assert refused(t, free) == .Some(.NoRecipient)
+    t = plain(); t.to = .Some(blood3.ZERO_ADDRESS)
+    assert refused(t, free) == .Some(.NoRecipient)
+    t = plain(); t.creates = true
+    assert refused(t, free) == .Some(.TwoDestinations)
+    t.to = .None
+    assert refused(t, free) == .Some(.NoCode)
+    t.data = [1]
+    assert refused(t, free) is .None
+    t = plain(); t.nonce = std.u64.MAX
+    assert refused(t, free) == .Some(.BadNonce)
+    t = plain(); t.fee = .Market { most: wei(1), tip: wei(2) }
+    assert refused(t, free) == .Some(.TipTooHigh)
+    t = plain(); t.fee = .Legacy { price: wei(1) }; t.access = [Access { at: ann(), slots: [] }]
+    assert refused(t, free) == .Some(.NoAccessList)
+    t = plain(); t.access = [Access { at: ann(), slots: [[1, 2]] }]
+    assert refused(t, free) == .Some(.BadData)
+    t = plain(); t.fee = .Fixed { price: uint.U256.MAX }
+    assert refused(t, free) == .Some(.TooMuch)
+    t = plain(); t.value = uint.U256.MAX
+    assert refused(t, free) == .Some(.TooMuch)
+}
+
+test "limits hold to the last wei" {
+    assert refused(plain(), Limits { value: wei(5), fee: wei(420000) }) is .None
+    assert refused(plain(), Limits { value: wei(4), fee: uint.U256.MAX }) == .Some(.OverValueLimit)
+    assert refused(plain(), Limits { value: uint.U256.MAX, fee: wei(419999) }) == .Some(.OverFeeLimit)
+    provide { std.sys.Random.Live } {
+        let key = key_of(ANVIL)?
+        defer key.close()
+        assert (try sign_tx(key, plain(), Limits { value: wei(4), fee: uint.U256.MAX })) == .Err(.OverValueLimit)
+    }
+}
+
+test "signed bytes only come out for the chain they were signed for" {
+    provide { std.sys.Random.Live } {
+        let key = key_of(ANVIL)?
+        defer key.close()
+        let s = sign_tx(key, plain(), free())?
+        assert s.raw_for(31337)? == s.raw
+        assert (try s.raw_for(1)) == .Err(.WrongChain { signed_for: 31337, node: 1 })
+        assert s.summary == "Chain 31337: send 0.000000000000000005 coins to 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 (gas at most 0.00000000000042 coins, nonce 7)"
+    }
+}
+
+test "the summary says what it is" {
+    let t = plain()
+    t.data = [0xa9, 0x05, 0x9c, 0xbb, 1]
+    assert t.summary().contains("call 0x70997970C51812dc3A010C7d01b50e0d17dc79C8 with 0.000000000000000005 coins and 5 bytes of data starting 0xa9059cbb")
+    t.to = .None
+    assert t.summary().contains("send") == false && t.summary().contains("nobody")
+    t.creates = true
+    assert t.summary().contains("deploy a contract from 5 bytes of code")
+    t.fee = .Fixed { price: uint.U256.MAX }
+    assert t.summary().contains("more than anyone has")
+}
+
+test "calls made by blood3 become transactions" {
+    let fee = Fee.Market { most: wei(9), tip: wei(2) }
+    let t = tx_from(blood3.transfer(ann(), wei(5)), 31337, 7, 21000, fee)?
+    assert t.to == .Some(ann()) && t.fee == fee && t.gas == 21000 && !t.creates
+    t = tx_from(blood3.transfer(ann(), wei(5)).gas(50000).fees(wei(30), wei(3)), 31337, 7, 21000, fee)?
+    assert t.gas == 50000 && t.fee == .Market { most: wei(30), tip: wei(3) }
+    t = tx_from(blood3.create([1, 2], [], []), 31337, 0, 90000, fee)?
+    assert t.creates && t.to is .None && t.data == [1, 2]
+    assert (try tx_from(blood3.create([], [], []), 1, 0, 1, fee)) == .Err(.BadData)
+}
+
+// AES.
+
+test "AES matches FIPS 197 and SP 800-38A" {
+    let keys: [u8; 176] = [0; 176]
+    aes_keys(h("000102030405060708090a0b0c0d0e0f"), mut keys)
+    let block: [u8; 16] = [0; 16]
+    for i in 0..16u64 { block[i] = (i * 17).to_u8() }
+    aes_block(keys, mut block)
+    assert std.enc.hex_str(block) == "69c4e0d86a7b0430d8cdb78070b4c55a"
+    let data = h("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")
+    aes_ctr(h("2b7e151628aed2a6abf7158809cf4f3c"), h("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"), mut data.items.slice_mut(0, 64))
+    assert std.enc.hex_str(data) == "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee"
+}
+
+test "AES-CTR agrees with the AES-GCM in std" (seed: u64) {
+    let key = random(seed, 1)[0..16].to_vec()
+    let plain = random(seed, 2)
+    plain.push_bytes(random(seed, 3))
+    plain.truncate(seed % 64)
+    let nonce = random(seed, 4)[0..12].to_vec()
+    let out = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key, nonce, [], plain, mut out)?
+    // GCM encrypts in counter mode from nonce || 2.
+    nonce.push_bytes([0, 0, 0, 2])
+    let n = plain.len()
+    aes_ctr(key, nonce, mut plain.items.slice_mut(0, n))
+    assert plain == out.view_of()[0..n].to_vec()
+}
+
+test "the counter carries through the whole block" {
+    let a: [u8; 32] = [0; 32]
+    aes_ctr(h("2b7e151628aed2a6abf7158809cf4f3c"), Vec.filled<u8>(16, 255), mut a)
+    let b: [u8; 16] = [0; 16]
+    aes_ctr(h("2b7e151628aed2a6abf7158809cf4f3c"), Vec.filled<u8>(16, 0), mut b)
+    for i in 0..16u64 { assert a[16 + i] == b[i] }
+}
+
+// Keystores.
+
+/// `WrongPassword` for `Error.WrongPassword`.
+fn outcome(e: Error) -> str { let all = "$e"; all[6..all.len()].clone() }
+
+fn tried(json: str, password: str) -> str needs { std.sys.Random } {
+    let key = unlock(std.bytes.of_str(json), std.bytes.of_str(password)) catch { e => return outcome(e) }
+    defer key.close()
+    key.address().text()
+}
+
+test "keystores from cast, ethers and eth-keyfile open" {
+    provide { std.sys.Random.Live } {
+        assert tried(CAST, "pw 1") == CAST_ADDRESS
+        assert tried(ETHERS, "x") == ETHERS_ADDRESS
+        assert tried(PYTHON, "longer password 0") == PYTHON_ADDRESS
+        assert tried(SPEC, "testpassword") == "0x008AeEda4D805471dF9b2A5B0f38A0C3bCBA786b"
+        assert tried(SPEC_ODD, "testpassword") == "OddScrypt"
+        for wrong in ["", "pw 2", "pw 1 ", "PW 1"] { assert tried(CAST, wrong) == "WrongPassword" }
+    }
+}
+
+test "a keystore that was changed doesn't open" {
+    provide { std.sys.Random.Live } {
+        let pw = "longer password 0"
+        for (from, to, want) in [
+            ("50936639", "50936638", "WrongPassword"), ("6f52d4ce", "6f52d4cf", "WrongPassword"), ("7bbfefa8", "7bbfefa9", "WrongPassword"), ("\"c\": 1000", "\"c\": 1001", "WrongPassword"),
+            // The format doesn't protect these two. A changed iv gives another key, and the address tells.
+            ("21d21457", "21d21458", "WrongAddress"), ("D98488D1", "D98488D2", "WrongAddress"),
+            ("aes-128-ctr", "aes-128-cbc", "NotAKeystore"), ("hmac-sha256", "hmac-sha512", "NotAKeystore"), ("\"version\": 3", "\"version\": 1", "NotAKeystore"), ("pbkdf2", "argon2id", "NotAKeystore"),
+            ("\"dklen\": 32", "\"dklen\": 31", "NotAKeystore"), ("50936639", "509366", "NotAKeystore"), ("6f52d4ce", "", "NotAKeystore"), ("21d21457", "21d2145z", "NotAKeystore"), ("\"c\": 1000", "\"c\": \"1000\"", "NotAKeystore"),
+        ] { assert tried(PYTHON.replace(from, to), pw) == want }
+    }
+}
+
+test "absurd costs are refused at once" {
+    provide { std.sys.Random.Live } {
+        let start = std.perf.now_ns()
+        for (n, r, p) in [
+            ("1073741824", "8", "1"), ("18446744073709551615", "8", "1"), ("9223372036854775808", "8", "1"), ("1024", "4294967295", "1"), ("1024", "18446744073709551615", "1"), ("1024", "8", "18446744073709551615"), ("1024", "8", "1073741823"),
+            ("4194304", "1", "1"), ("2", "4194304", "1"), ("1048576", "8", "1"), ("1000", "8", "1"), ("0", "8", "1"), ("1", "8", "1"), ("1024", "0", "1"), ("1024", "8", "0"), ("-1024", "8", "1"), ("1024.5", "8", "1"), ("1e3", "8", "1"), ("65536", "1", "1"), ("null", "8", "1"), ("99999999999999999999999999", "8", "1"),
+        ] {
+            let said = tried(ETHERS.replace("\"n\":1024", "\"n\":$n").replace("\"r\":8", "\"r\":$r").replace("\"p\":1", "\"p\":$p"), "x")
+            assert said == "TooCostly" || said == "NotAKeystore" || said == "OddScrypt"
+        }
+        for c in ["0", "5000001", "4294967296", "18446744073709551615", "-1"] { let said = tried(PYTHON.replace("\"c\": 1000", "\"c\": $c"), ""); assert said == "TooCostly" || said == "NotAKeystore" }
+        // Twenty-six of them, in less time than one real one takes.
+        assert std.perf.now_ns() - start < 2_000_000_000
+    }
+}
+
+fn mangled(seed: u64, good: [u8]) -> Vec<u8> {
+    let out = good.to_vec()
+    for turn in 0..1 + seed % 4 {
+        let d = random(seed, turn)
+        if out.is_empty() { return out }
+        let at = (d[0].to_u64() * 256 + d[1].to_u64()) % out.len()
+        match d[2] % 5 {
+            0 => out[at] = d[3],
+            1 => out[at] = out[at] ^ (1 << (d[3] & 7)),
+            2 => out.truncate(at),
+            3 => out.insert(at, d[3]) ?? (),
+            _ => out.push_bytes(d[0..d[3].to_u64() % 32]),
+        }
+    }
+    out
+}
+
+test "any keystore at all gets an answer" (seed: u64) {
+    for json in [CAST, ETHERS, PYTHON] { let _ = try read_keystore(mangled(seed, std.bytes.of_str(json))) }
+    let _ = try read_keystore(random(seed, 1))
+    let deep = ""
+    for _ in 0..2000u64 { deep.push("{\"crypto\":[") }
+    assert (try read_keystore(std.bytes.of_str(deep))).is_err()
+}
+
+test "a changed transaction is never taken for the real one" (seed: u64) {
+    let all = rows(TXS)
+    let f = all[seed % all.len()].clone()
+    let raw = h(f[11][2..f[11].len()].clone())
+    let .Some(real) = read_tx(raw) else { fail std.NotFound {} }
+    let bent = mangled(seed, raw)
+    if bent != raw {
+        if read_tx(bent) is .Some(o) {
+            // It can still be a transaction, but of somebody else, and only if it is written the one right way.
+            assert o.from != real.from
+            assert o.hash != real.hash
+        }
+    }
+    assert read_tx(random(seed, 9)) is .None
+}
+
+test "RLP has one right way to write anything" {
+    let bad = ["8100", "817f", "b80100", "b837", "b90001ff", "bfffffffffffffffff", "83ffff", ""]
+    for s in bad { let r = Reader { at: 0, end: h(s).len() }; assert (try take_bytes(h(s), mut r)).is_err() }
+    for s in ["00", "8200ff"] { let r = Reader { at: 0, end: h(s).len() }; assert (try take_number(h(s), mut r)).is_err() }
+    let long = Vec.filled<u8>(300, 7)
+    let out: Vec<u8> = []
+    put_bytes(mut out, long)
+    assert std.enc.hex_str(out[0..3]) == "b9012c"
+    let r = Reader { at: 0, end: out.len() }
+    assert take_bytes(out, mut r)? == long && r.at == r.end
+}
+
+// Where keys come from.
+
+test "bare keys in all their spellings" {
+    provide { std.sys.Random.Live } {
+        for good in [ANVIL.clone(), "0x$ANVIL", "0X$ANVIL\n", " \t$ANVIL\r\n", std.text.ascii_upper_str(ANVIL)] {
+            let key = key_from_hex(std.bytes.of_str(good))?
+            defer key.close()
+            assert key.address().text() == ANVIL_ADDRESS
+        }
+        let n = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+        for bad in ["", "0x", "0x1234", "${ANVIL}00", "g${ANVIL[1..64]}", "${ANVIL[0..63]}:", "${ANVIL[0..63]}@", "${ANVIL[0..63]}/", "${ANVIL[0..63]}`", "é${ANVIL[2..64]}", "0000000000000000000000000000000000000000000000000000000000000000", n] {
+            let key = key_from_hex(std.bytes.of_str(bad)) catch { e => { assert e == .NotAKey; continue } }
+            key.close()
+            assert false
+        }
+    }
+}
+
+test "the bytes given to take_key are wiped" {
+    provide { std.sys.Random.Live } {
+        let bytes = h(ANVIL)
+        let key = take_key(mut bytes)?
+        key.close()
+        assert bytes.is_empty()
+    }
+}
+
+fn from_file(path: str) -> str needs { std.sys.Fs, std.sys.Random } {
+    let key = open_key_file(path) catch { e => return outcome(e) }
+    defer key.close()
+    key.address().text()
+}
+
+fn save(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+test "key files that others can read are refused" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("signer")?
+        let dir = t.path()
+        defer t.close_quiet()
+        for (name, mode, want) in [("a", 0o600u32, ANVIL_ADDRESS), ("b", 0o400u32, ANVIL_ADDRESS), ("c", 0o640u32, "OthersCanRead"), ("d", 0o604u32, "OthersCanRead"), ("e", 0o644u32, "OthersCanRead"), ("f", 0o620u32, "OthersCanRead")] {
+            save("$dir/$name", "0x$ANVIL\n", mode)?
+            assert from_file("$dir/$name") == want
+        }
+        assert from_file("$dir/none") == "CantRead" && from_file(dir) == "NotAFile"
+        save("$dir/big", std.text.from_utf8(Vec.filled<u8>(70000, '0'))?, 0o600)?
+        assert from_file("$dir/big") == "TooBig"
+        // The keystore may be readable, since it's encrypted. The password may not.
+        save("$dir/store", PYTHON, 0o644)?
+        save("$dir/open", "longer password 0\n", 0o644)?
+        save("$dir/shut", "longer password 0\r\nignored", 0o600)?
+        let key = open_keystore_with("$dir/store", "$dir/shut")?
+        assert key.address().text() == PYTHON_ADDRESS
+        key.close()
+        let other = open_keystore_with("$dir/store", "$dir/open") catch { e => { assert e == .OthersCanRead; return } }
+        other.close()
+        assert false
+    }
+}
+
+test "no error says anything secret" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        // People do paste a key where a path should go.
+        assert from_file("0x$ANVIL") == "CantRead"
+        for e in [Error.CantRead, .NotAKey, .WrongPassword, .WrongAddress, .Faulty, .WrongChain { signed_for: 1, node: 2 }] { assert !e.text().is_empty() && !e.text().contains(ANVIL[0..8]) }
+    }
+}
+
+test "limits in coins, and none by mistake" {
+    assert at_most("1.5", "0.01")? == Limits { value: blood3.parse_ether("1.5") ?? uint.U256.ZERO, fee: blood3.parse_ether("0.01") ?? uint.U256.ZERO }
+    for bad in ["", "1,5", "-1", "none", "1e3"] { assert (try at_most(bad, "1")) == .Err(.BadLimit) && (try at_most("1", bad)) == .Err(.BadLimit) }
+}

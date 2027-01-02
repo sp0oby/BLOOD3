@@ -1,0 +1,32 @@
+/// Nothing but a "Connect wallet" button.
+namespace connect
+
+struct Door { wallet: blood3.connect.Connect = blood3.connect.Connect { } }
+
+impl blood3.Page for Door {
+    fn view(mut p: Door, mut link: blood3.Link) -> html.Html { html"<main>${p.wallet.view(mut link)}</main>" }
+    fn on(mut p: Door, mut link: blood3.Link, event: blood3.Event) { let _ = p.wallet.on(mut link, event) }
+}
+
+fn chain() -> blood3.Chain { blood3.sepolia("https://ethereum-sepolia-rpc.publicnode.com") }
+
+// How the browser reaches the page. Every Blood3 page has these three.
+@export("blood3_open")
+pub fn open() -> u64 { blood3.open(Door { }, chain()) }
+
+@export("blood3_step")
+pub fn step(session: u64, message: [u8]) -> u32 { blood3.step<Door>(session, message) }
+
+@export("blood3_read")
+pub fn read(session: u64, mut out: [u8]) -> u32 { blood3.read<Door>(session, mut out) }
+
+/// Build the site into dist/ and serve it.
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood3.kit.Files } {
+        try {
+            blood3.kit.build(blood3.kit.Site { entry: "connect.open", title: "Connect", chain: chain(), css: blood3.connect.css(blood3.connect.light()), body: blood3.first_view(Door { }, chain()) })?
+            blood3.kit.serve()?
+            0
+        } catch { blood3.kit.Problem { msg } => { std.sys.Stdio.eprintln("connect: $msg"); 1 } }
+    }
+}

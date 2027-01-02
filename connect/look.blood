@@ -1,0 +1,180 @@
+namespace blood3.connect
+
+/// How it looks. Colors are `#rrggbb` or `#rgb`. Sizes are in pixels.
+@derive(Eq, Show)
+pub struct Look {
+    /// Text and outlines. If it's too faint on `paper`, black or white is used instead.
+    ink: str = "#111111",
+    /// Behind the text.
+    paper: str = "#ffffff",
+    /// The main button. Its text is black or white, whichever is easier to read.
+    accent: str = "#111111",
+    /// Zero is square.
+    corners: u64 = 2,
+    /// How thick outlines are.
+    border: u64 = 1,
+    /// The space around things.
+    gap: u64 = 16,
+    /// The panel, on a screen that has room.
+    width: u64 = 380,
+    /// A CSS font family. `inherit` uses the page's own.
+    font: str = "inherit",
+}
+
+pub fn light() -> Look { Look { } }
+pub fn dark() -> Look { Look { ink: "#f4f4f4", paper: "#171717", accent: "#f4f4f4" } }
+
+fn rgb(color: str) -> Option<Vec<u64>> {
+    if !color.starts_with("#") || !is_ascii(color) { return .None }
+    let full = ""
+    if color.len() == 4 { for i in 1..4u64 { full.push_byte(color.byte(i)); full.push_byte(color.byte(i)) } } else { full = color[1..color.len()].clone() }
+    if full.len() != 6 { return .None }
+    let .Some(bytes) = blood3.unhex("0x$full") else { return .None }
+    let out: Vec<u64> = []
+    for b in bytes { out.push(b.to_u64()) }
+    .Some(out)
+}
+
+/// `color` as `#rrggbb`, or `other` if it isn't a color.
+fn color_or(color: str, other: str) -> str { if rgb(color.trim()) is .Some(c) { written(c) } else { other.clone() } }
+
+fn written(c: Vec<u64>) -> str {
+    let out: Vec<u8> = []
+    for n in c { out.push(std.num.min(n, 255).to_u8()) }
+    "#${std.enc.hex_str(out)}"
+}
+
+/// WCAG relative luminance, 0 to 1.
+fn luminance(color: str) -> f64 {
+    let c = rgb(color) ?? [0, 0, 0]
+    let share: [f64; 3] = [0.2126, 0.7152, 0.0722]
+    let out = 0.0
+    for i in 0..3u64 {
+        let v = c[i].to_f64() / 255.0
+        out += (if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }) * share[i]
+    }
+    out
+}
+
+/// How far apart two colors are, from 1 to 21. Text needs 4.5.
+pub fn contrast(a: str, b: str) -> f64 {
+    let x = luminance(a)
+    let y = luminance(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+/// Black or white, whichever is easier to read on `back`.
+pub fn readable_on(back: str) -> str { if contrast(back, "#ffffff") >= contrast(back, "#000000") { "#ffffff" } else { "#000000" } }
+
+/// `percent` of the way from `a` to `b`.
+fn blend(a: str, b: str, percent: u64) -> str {
+    let (x, y) = (rgb(a) ?? [0, 0, 0], rgb(b) ?? [0, 0, 0])
+    let out: Vec<u64> = []
+    for i in 0..3u64 { out.push((x[i] * (100 - percent) + y[i] * percent) / 100) }
+    written(out)
+}
+
+/// The colors that are really used.
+struct Paint { ink: str, paper: str, accent: str, on_accent: str, quiet: str, line: str, ring: str }
+
+fn paint(l: Look) -> Paint {
+    let paper = color_or(l.paper, "#ffffff")
+    let ink = color_or(l.ink, readable_on(paper))
+    if contrast(ink, paper) < 4.5 { ink = readable_on(paper) }
+    let accent = color_or(l.accent, ink)
+    // As soft as it can be and still be read.
+    let quiet = ink.clone()
+    for step in [40u64, 30, 20, 10] { let c = blend(ink, paper, step); if contrast(c, paper) >= 4.6 { quiet = c; break } }
+    Paint { on_accent: readable_on(accent), line: blend(ink, paper, 75), ring: if contrast(accent, paper) >= 3.0 { accent.clone() } else { ink.clone() }, ink, paper, accent, quiet }
+}
+
+/// A font family, without anything that could end the rule it's in.
+fn font_or_page(font: str) -> str { for bad in [";", "{", "}", "<", "/*"] { if font.contains(bad) { return "inherit" } }; if font.trim().is_empty() { "inherit" } else { font.clone() } }
+
+/// The styles. Add them to your site's `css`.
+pub fn css(look: Look) -> str {
+    let c = paint(look)
+    let gap = std.num.clamp(look.gap, 8, 48)
+    let width = std.num.clamp(look.width, 280, 900)
+    let edge = std.num.min(look.border, 8)
+    let round = std.num.min(look.corners, 40)
+    // An address takes one line or two, whatever letters are in it.
+    let halves = if width >= 380 { "@media (max-width: 430px) { .b3-who span { max-width: 15em; min-height: 40px; } }" } else { ".b3-who span { max-width: 15em; min-height: 40px; }" }
+    // Two lines of text, or three in a narrow panel.
+    let reserve = if width >= 360 { "2.8" } else { "4.2" }
+    """
+.b3 { display: inline-block; max-width: 100%; font-family: ${font_or_page(look.font)}; font-size: clamp(15px, 1em, 18px); line-height: 1.4; text-align: left; }
+.b3-inline { display: block; }
+.b3 *, .b3-box { box-sizing: border-box; }
+.b3 button, .b3 a, .b3 h2, .b3 p, .b3 ul, .b3 li, .b3 dl, .b3 dt, .b3 dd, .b3 input { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: none; text-align: inherit; list-style: none; min-width: 0; min-height: 0; max-width: none; }
+.b3 button, .b3 a { cursor: pointer; touch-action: manipulation; }
+.b3 :focus-visible { outline: 3px solid ${c.ring}; outline-offset: 2px; }
+.b3 [hidden] { display: none; }
+.b3 .b3-open { display: block; width: 12em; max-width: 100%; min-height: 48px; padding: 0 ${gap}px; border: ${std.num.max(edge, 1)}px solid ${c.accent}; border-radius: ${round}px; background: ${c.accent}; color: ${c.on_accent}; font-weight: 600; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.b3 .b3-open.b3-in { border-color: ${c.ink}; background: ${c.paper}; color: ${c.ink}; }
+.b3-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.b3-box { width: min(${width}px, 100vw - 24px); height: fit-content; max-width: none; max-height: none; padding: 0; border: ${edge}px solid ${c.ink}; border-radius: ${round}px; background: ${c.paper}; color: ${c.ink}; overflow: hidden; overscroll-behavior: contain; }
+dialog.b3-box { position: fixed; inset: 0; margin: auto; z-index: 2147483000; }
+dialog.b3-box::backdrop { background: rgb(0 0 0 / .6); }
+dialog.b3-box:not(:modal):not(:popover-open) { display: none; }
+@supports not selector(:popover-open) { dialog.b3-box { display: none; } dialog.b3-box.b3-on { display: block; } }
+.b3-inline .b3-box { width: 100%; max-width: ${width}px; }
+.b3-panel { position: relative; display: flex; flex-direction: column; max-height: min(600px, 100vh - ${24 + 2 * edge}px); max-height: min(600px, 100dvh - ${24 + 2 * edge}px); padding-bottom: ${gap}px; }
+.b3-inline .b3-panel { max-height: 600px; }
+.b3-panel > * { flex: none; }
+.b3 .b3-title { padding: ${gap}px; font-size: 1.15em; font-weight: 600; line-height: 24px; }
+.b3 dialog .b3-title { padding-right: 5em; }
+.b3-main { flex: 0 1 auto; min-height: 0; overflow-y: auto; margin: 0 ${gap}px; overflow-wrap: anywhere; }
+.b3-list { border-bottom: 1px solid ${c.line}; }
+/* The message keeps its space free, but a list that's too long to show gets it back while there's nothing to say. */
+.b3-tell { display: flex; flex: 0 9999 calc(${reserve}em + 16px); align-items: flex-start; gap: 12px; margin: 0 ${gap}px; }
+.b3-still { flex-basis: auto; }
+@media (max-width: 379px) { .b3-tell:not(.b3-still) { flex-basis: calc(4.2em + 16px); } }
+.b3 .b3-note { flex: 1; padding: 8px 0; }
+.b3 .b3-note:empty { padding: 0; }
+.b3-note bdi { display: inline-block; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.b3 .b3-tell button { flex: none; min-height: 44px; text-decoration: underline; text-underline-offset: 3px; outline-offset: -3px; }
+.b3-foot { display: flex; gap: ${std.num.max(gap / 2, 8)}px; padding: 8px ${gap}px 0; }
+.b3-foot:empty { display: none; }
+.b3 .b3-foot button { flex: 1; min-height: 48px; padding: 4px 8px; border: ${std.num.max(edge, 1)}px solid ${c.ink}; border-radius: ${round}px; text-align: center; }
+.b3 .b3-close { position: absolute; top: 0; right: 0; min-width: 48px; height: ${std.num.max(24 + 2 * gap, 44)}px; padding: 2px ${gap}px 0; text-decoration: underline; text-underline-offset: 3px; outline-offset: -4px; }
+.b3 .b3-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 0; border-top: 1px solid ${c.line}; text-decoration: none; outline-offset: -3px; }
+.b3-row > span { flex: 1; min-width: 0; }
+.b3-row > i { display: flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 32px; }
+/* Not a logo: only the first letter of a name that came without one. */
+.b3-row > .b3-letter { background: ${c.line}; color: ${if contrast(c.ink, c.line) >= 4.5 { c.ink.clone() } else { readable_on(c.line) }}; font-style: normal; font-weight: 600; }
+/* No fixed size: a logo that's broken takes no room, where a sized one would show a torn page. */
+.b3-row img { display: inline; width: auto; height: auto; max-width: 32px; max-height: 32px; }
+.b3-row bdi { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b3-row small { display: block; color: ${c.quiet}; font-size: 13px; line-height: 1.3; }
+.b3-row b { flex: none; color: ${c.quiet}; font-weight: 400; }
+.b3-row[aria-pressed="true"] bdi, .b3-row[aria-current="true"] bdi { font-weight: 600; }
+.b3 .b3-row.b3-main-row { padding: 6px 12px; border: 0; border-radius: ${round}px; background: ${c.accent}; color: ${c.on_accent}; font-weight: 600; outline-color: ${c.on_accent}; outline-offset: -6px; }
+.b3 .b3-main-row b { color: inherit; }
+.b3 [aria-disabled="true"] { cursor: default; }
+@media (hover: hover) { .b3 .b3-row:hover:not([aria-disabled="true"]) bdi, .b3-foot button:hover, .b3-apps button:hover { text-decoration: underline; text-underline-offset: 3px; } .b3 .b3-close:hover { text-decoration-thickness: 2px; } }
+.b3-main p + p { margin-top: 8px; }
+.b3 .b3-main > p:last-child { margin-bottom: 8px; }
+.b3 .b3-main p a { text-decoration: underline; text-underline-offset: 3px; }
+.b3-code { display: grid; place-items: center; width: 100%; max-width: 240px; aspect-ratio: 1; margin: 0 auto; background: #ffffff; color: #000000; border-radius: ${std.num.min(round, 8)}px; }
+.b3-code .qr { display: block; width: 100%; height: 100%; }
+.b3-code p { padding: 16px; text-align: center; }
+.b3 .b3-how { min-height: 2.8em; margin-top: 8px; text-align: center; }
+.b3-apps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; margin-top: 8px; }
+.b3 .b3-apps button { min-height: 44px; border-top: 1px solid ${c.line}; }
+.b3 .b3-apps button[aria-pressed="true"] { font-weight: 600; }
+.b3-main ul.b3-links { margin-top: 12px; }
+.b3-links a { display: flex; align-items: center; min-height: 56px; border-top: 1px solid ${c.line}; }
+.b3-links li:last-child a { border-bottom: 1px solid ${c.line}; }
+.b3-here { display: none; }
+@media (pointer: coarse) { .b3-here { display: block; } .b3-away { display: none; } }
+.b3-who { margin-bottom: 12px; }
+.b3-who:focus { outline: none; }
+.b3-who > div { position: relative; }
+.b3-who strong { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b3-who span { display: block; font-size: 13px; line-height: 20px; word-break: break-all; -webkit-user-select: all; user-select: all; cursor: text; }
+$halves
+.b3 .b3-who input { position: absolute; left: 0; top: 0; width: 100%; height: 100%; min-height: 20px; font-size: 13px; outline-offset: -3px; background: ${c.paper}; opacity: 0; pointer-events: none; }
+.b3 .b3-who input:focus { opacity: 1; }
+"""
+}

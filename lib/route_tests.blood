@@ -65,3 +65,9 @@ test "one RPC and no backups behaves as before" {
     let l = Link.new(Chain { id: 1, name: "T", rpc: "https://a.test" })
     assert spin(mut l, ZERO_ADDRESS, ["https://a.test"], GONE).len() == 2 && l.reads() == .Unreachable
 }
+
+test "a request that took too long moves on" {
+    let l = Link.new(three())
+    let went = spin(mut l, ZERO_ADDRESS, ["https://a.test"], "\"error\":{\"code\":23,\"message\":\"signal timed out\",\"data\":\"\"}")
+    assert went[went.len() - 1] == "https://b.test" && l.reads() == .Ready
+}

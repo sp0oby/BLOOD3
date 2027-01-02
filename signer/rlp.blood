@@ -1,0 +1,76 @@
+namespace blood3.signer
+
+// RLP, the way transactions are written down. Every value has exactly one right form, and reading refuses the others.
+
+priv fn put_size(mut out: Vec<u8>, size: u64, base: u8) {
+    if size < 56 { out.push(base + size.to_u8()); return }
+    let n: u8 = 1
+    while n < 8 && size >> (n.to_u64() * 8) != 0 { n += 1 }
+    out.push(base + 55 + n)
+    for i in 0..n.to_u64() { out.push((size >> ((n.to_u64() - 1 - i) * 8) & 255).to_u8()) }
+}
+
+priv fn put_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    if !(bytes.len == 1 && bytes[0] < 128) { put_size(mut out, bytes.len, 128) }
+    out.push_bytes(bytes)
+}
+
+/// No leading zeros, and nothing at all for zero.
+priv fn put_number(mut out: Vec<u8>, x: uint.U256) {
+    let bytes = x.to_be_bytes()
+    put_bytes(mut out, bytes[32 - (x.bit_len() + 7) / 8..32])
+}
+
+priv fn put_u64(mut out: Vec<u8>, x: u64) { put_number(mut out, uint.U256.from_u64(x)) }
+
+priv fn put_list(mut out: Vec<u8>, inside: Vec<u8>) {
+    put_size(mut out, inside.len(), 192)
+    out.push_bytes(inside)
+}
+
+/// Not the one right way to write anything.
+priv struct NotRlp {}
+
+/// A place in some bytes, and where to stop.
+priv struct Reader { priv at: u64, priv end: u64 }
+
+/// Steps over the next value's prefix and says where its contents are.
+priv fn open_item(data: [u8], mut r: Reader, list: bool) -> Reader fails { NotRlp } {
+    if r.at >= r.end { fail NotRlp {} }
+    let first = data[r.at]
+    if (first >= 192) != list { fail NotRlp {} }
+    if first < 128 { r.at += 1; return Reader { at: r.at - 1, end: r.at } }
+    let short = (first - (if list { 192 } else { 128 })).to_u64()
+    let size = short
+    r.at += 1
+    if short > 55 {
+        let n = short - 55
+        if r.end - r.at < n || data[r.at] == 0 { fail NotRlp {} }
+        size = 0
+        for i in 0..n { size = size << 8 | data[r.at + i].to_u64() }
+        if size < 56 { fail NotRlp {} }
+        r.at += n
+    }
+    if size > r.end - r.at { fail NotRlp {} }
+    // One small byte must be written as itself.
+    if !list && size == 1 && data[r.at] < 128 { fail NotRlp {} }
+    r.at += size
+    Reader { at: r.at - size, end: r.at }
+}
+
+priv fn take_bytes(data: [u8], mut r: Reader) -> Vec<u8> fails { NotRlp } {
+    let x = open_item(data, mut r, false)?
+    data[x.at..x.end].to_vec()
+}
+
+priv fn take_number(data: [u8], mut r: Reader) -> uint.U256 fails { NotRlp } {
+    let bytes = take_bytes(data, mut r)?
+    if bytes.len() > 32 || !bytes.is_empty() && bytes[0] == 0 { fail NotRlp {} }
+    let x: Option<uint.U256> = try uint.U256.from_be_slice(bytes)
+    x ?? fail NotRlp {}
+}
+
+priv fn take_u64(data: [u8], mut r: Reader) -> u64 fails { NotRlp } {
+    let x: Option<u64> = try take_number(data, mut r)?.to_u64_checked()
+    x ?? fail NotRlp {}
+}

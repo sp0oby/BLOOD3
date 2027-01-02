@@ -50,7 +50,10 @@ fn good_answer(c: Call) -> str {
     match c.method {
         "eth_getLogs" => "[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0x${std.enc.hex_str(std.crypto.keccak256(std.bytes.of_str("Ping(uint256)")))}\"],\"data\":\"0x\",\"blockNumber\":\"0x5\",\"transactionHash\":\"0xaa\"}]",
         "eth_getTransactionReceipt" => "{\"status\":\"0x1\",\"contractAddress\":\"${ZERO_ADDRESS.lower()}\",\"blockNumber\":\"0x5\",\"logs\":[{\"address\":\"${ZERO_ADDRESS.lower()}\",\"topics\":[\"0xaa\"],\"data\":\"0x\"}]}",
-        "eth_getBlockByNumber" => "{\"baseFeePerGas\":\"0x7\",\"number\":\"0x9\"}",
+        "eth_getBlockByNumber" => "{\"baseFeePerGas\":\"0x7\",\"number\":\"0x9\",\"transactions\":[${tx_json(5, hash_of(2), buy(1))},\"0xaa\",${tx_json(6, hash_of(3), transfer(me(), uint.U256.ZERO))}]}",
+        "eth_getTransactionByHash" => tx_json(5, hash_of(1), buy(1)),
+        "eth_getTransactionCount" => "\"0x6\"",
+        "eth_call" => if c.params.contains(hex(selector("aggregate3((address,bool,bytes)[])"))) { together([0, 1, 3, 4]) } else { "\"0x5\"" },
         "eth_feeHistory" => "{\"baseFeePerGas\":[\"0x7\",\"0x8\"],\"reward\":[[\"0x1\"]]}",
         "eth_requestAccounts" | "eth_accounts" => "[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]",
         "eth_sendTransaction" => "\"0x${std.enc.hex_str(std.crypto.keccak256([1]))}\"",
@@ -76,11 +79,14 @@ test "wallets and RPCs that answer with nonsense" (seed: u64) {
         let _ = l.piece_from("ipfs://a/1", ["https://g.test", "https://h.test"])
         let _ = l.address_of("vitalik.eth", ethereum("https://a.test"))
         let _ = l.name_of(ZERO_ADDRESS, ethereum("https://a.test"))
+        for n in 0..d.roll(6) { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
         settle(mut l)
         if turn == 4 { l.send(pay) }
+        if turn > 4 { let _ = l.start(buy(1), "é") }
+        if turn == 10 { l.forget_finished() }
         if turn == 9 { l.sign("hello") }
         let calls = std.mem.take(mut l.calls)
-        for c in calls {
+        for c in gather(mut l, calls) {
             let said = spoil(mut d, parsed(good_answer(c)), 6)
             let body = if d.roll(6) == 0 { "\"error\":${spoil(mut d, parsed("{\"code\":4001,\"message\":\"no\",\"data\":\"0x08c379a0\"}"), 4)}" } else { "\"result\":$said" }
             let _ = take(mut l, parsed("{\"kind\":\"replies\",\"now\":${d.roll(1 << 40)},\"replies\":[{\"id\":${c.id},$body}]}"))
@@ -88,7 +94,55 @@ test "wallets and RPCs that answer with nonsense" (seed: u64) {
         let _ = take(mut l, parsed(spoil(mut d, parsed("{\"kind\":\"accounts\",\"id\":\"w\",\"accounts\":[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]}"), 9)))
         let _ = take(mut l, parsed(spoil(mut d, parsed("{\"kind\":\"chain\",\"id\":\"w\",\"chain\":\"0x1\"}"), 9)))
         let _ = take(mut l, parsed("{\"kind\":\"tick\"}"))
-        let _ = l.why()
+        let _ = (l.why(), l.swap(), l.reads())
+        for j in l.jobs() { let _ = l.why_job(j) }
+        // Nothing is left waiting for an answer that can't come.
+        for s in l.slots { if s.waiting { let kept = false; for p in l.pending { if p.ask is .Slot { key } { if key == s.key { kept = true } } }; assert kept } }
+    }
+}
+
+test "following a transaction through an RPC that lies" (seed: u64) {
+    let d = dice(seed)
+    let l = Link.new(test_chain())
+    let g = ledger([0u64, 1, 100, 1 << 40][d.roll(4)])
+    g.archive = d.roll(3) != 0
+    let _ = send_as(mut l, me(), buy(1), hash_of(1))
+    g.waiting = [(5, hash_of(1), buy(1))]
+    let most: u64 = 0
+    for turn in 0..30u64 {
+        if turn == 4 { g.mined.push((minus(g.head, d.roll(20)), 5, hash_of(2), if d.roll(2) == 0 { buy(1) } else { transfer(me(), uint.U256.ZERO) })) }
+        tick(mut l)
+        let asked: u64 = 0
+        while !l.calls.is_empty() {
+            for c in std.mem.take(mut l.calls) {
+                asked += 1
+                let good = parsed(g.says(c))
+                say(mut l, c, if d.roll(8) == 0 { GONE } else { "\"result\":${spoil(mut d, good, 12)}" })
+            }
+        }
+        most = std.num.max(most, asked)
+        if l.swap() is .Some(s) { assert is_hash(s.hash) && s.hash != s.was }
+        for j in l.jobs() { let _ = l.why_job(j) }
+    }
+    // However it lies, there's an end to what it can make the page ask.
+    assert most < 200
+}
+
+test "a group's answer of the wrong shape" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..20u64 {
+        let l = Link.new(ethereum("https://a.test"))
+        l.round += 1
+        for n in 0..4u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+        let out = leave(mut l)
+        let data = unhex(parsed(together([0, 1, 3, 4])).as_str() ?? "") ?? []
+        for _ in 0..d.roll(4) + 1 { let at = d.roll(data.len() / 32) * 32; for i in 0..32u64 { data[at + i] = if i < 24 && d.roll(4) != 0 { 0 } else { d.roll(256).to_u8() } } }
+        if d.roll(4) == 0 { data = data[0..d.roll(data.len())].to_vec() }
+        let parts: Option<Vec<Option<Vec<u8>>>> = try split_answers(data, 4)
+        if parts is .Some(all) { let sum: u64 = 0; for a in all { if a is .Some(b) { sum += b.len() } }; assert all.len() == 4 && sum <= data.len() }
+        say(mut l, out[0], "\"result\":\"${hex(data)}\"")
+        for c in leave(mut l) { assert inside(l, c) is .None; chain_says(mut l, c) }
+        for s in l.slots { assert !s.waiting && (s.failed || s.answer is .Some(_)) }
     }
 }
 

@@ -1,0 +1,243 @@
+namespace blood3.signer
+
+/// What the sender pays per unit of gas, in wei. It also decides the kind of transaction.
+@derive(Eq, Show)
+pub enum Fee {
+    /// EIP-1559, what nearly every chain uses: at most `most`, of which `tip` goes to the block's builder.
+    Market { most: uint.U256, tip: uint.U256 },
+    /// EIP-2930: one fixed price, and it can carry an access list.
+    Fixed { price: uint.U256 },
+    /// The oldest kind, tied to its chain by EIP-155.
+    Legacy { price: uint.U256 },
+}
+
+/// A contract and the storage slots, 32 bytes each, that the transaction says it will touch.
+@derive(Eq, Show)
+pub struct Access { at: blood3.Address, slots: Vec<Vec<u8>> }
+
+/// A transaction that nobody has signed yet.
+@derive(Eq, Show)
+pub struct Tx {
+    chain: u64,
+    nonce: u64,
+    /// The most gas it may use.
+    gas: u64,
+    fee: Fee,
+    to: Option<blood3.Address> = .None,
+    /// It puts a new contract on the chain, and has no `to`. Without this, a missing `to` is a mistake.
+    creates: bool = false,
+    value: uint.U256 = uint.U256.ZERO,
+    data: Vec<u8> = [],
+    access: Vec<Access> = [],
+}
+
+/// What this program will never sign for more than, in wei, in one transaction. There is no default: decide.
+@derive(Eq, Show)
+pub struct Limits {
+    value: uint.U256,
+    /// For gas times the price, at its worst. The data fee of an OP Stack chain isn't in it: see `Tx.most_fee`.
+    fee: uint.U256,
+}
+
+/// Limits in whole coins, such as `at_most("1", "0.01")`. Anything that isn't a plain number is refused, never taken as "no limit".
+pub fn at_most(value: str, fee: str) -> Limits fails { Error } {
+    let (.Some(v), .Some(f)) = (blood3.parse_ether(value), blood3.parse_ether(fee)) else { fail .BadLimit }
+    Limits { value: v, fee: f }
+}
+
+/// The highest chain number EIP-2294 allows.
+const MAX_CHAIN: u64 = 9_223_372_036_854_775_771
+
+/// Turn a call made by a generated contract file, `blood3.transfer` or `blood3.create` into a transaction. `gas` and
+/// `fee` are used where the call doesn't set its own. A call with its own fees can't be sent as `Fixed` or `Legacy`.
+pub fn tx_from(w: blood3.Write, chain: u64, nonce: u64, gas: u64, fee: Fee) -> Tx fails { Error } {
+    let .Some(data) = w.data else { fail .BadData }
+    if w.max_fee is .Some(_) { if !(fee is .Market { .. }) { fail .MixedFees } }
+    if w.max_fee is .None && w.tip is .Some(_) { fail .MixedFees }
+    let pays = if w.max_fee is .Some(most) { Fee.Market { most, tip: w.tip ?? uint.U256.ZERO } } else { fee.clone() }
+    Tx { chain, nonce, gas: w.gas ?? gas, fee: pays, to: if w.creates { .None } else { .Some(w.to) }, creates: w.creates, value: w.value, data: data.clone() }
+}
+
+/// The most the gas can come to. Base, Optimism and other OP Stack chains take a data fee on top, and nothing in a
+/// transaction caps it. Ask the chain's GasPriceOracle what it is, and keep little in the account.
+pub fn Tx.most_fee(t: Tx) -> uint.U256 fails { Error } {
+    let price = match t.fee { .Market { most, .. } => most, .Fixed { price } => price, .Legacy { price } => price }
+    let out: Option<uint.U256> = try price.checked_mul(uint.U256.from_u64(t.gas))
+    out ?? fail .TooMuch
+}
+
+/// Everything that has to be right before a transaction is signed. `sign_tx` does this itself.
+pub fn Tx.check(t: Tx, limits: Limits) fails { Error } {
+    if t.chain == 0 || t.chain > MAX_CHAIN { fail .NoChain }
+    if t.nonce == std.u64.MAX { fail .BadNonce }
+    if t.creates {
+        if t.to is .Some(_) { fail .TwoDestinations }
+        if t.data.is_empty() { fail .NoCode }
+    } else {
+        // The zero address is what a missing one usually looks like. Coins sent there are gone.
+        let to = t.to ?? blood3.ZERO_ADDRESS
+        if to == blood3.ZERO_ADDRESS { fail .NoRecipient }
+    }
+    if t.fee is .Market { most, tip } { if tip > most { fail .TipTooHigh } }
+    if t.fee is .Legacy { .. } { if !t.access.is_empty() { fail .NoAccessList } }
+    for a in t.access { for s in a.slots { if s.len() != 32 { fail .BadData } } }
+    let fee = t.most_fee()?
+    let all: Option<uint.U256> = try fee.checked_add(t.value)
+    if all is .None { fail .TooMuch }
+    if t.value > limits.value { fail .OverValueLimit }
+    if fee > limits.fee { fail .OverFeeLimit }
+}
+
+/// One plain line to show or log before signing, such as
+/// `Chain 31337: send 1.5 coins to 0x7099...79C8 (gas at most 0.00042 coins, nonce 7)`, with the whole address. Chains built on
+/// the OP Stack, such as Base and Optimism, take a data fee on top of the gas, which no transaction can cap.
+pub fn Tx.summary(t: Tx) -> str {
+    let coins = "${blood3.format_ether(t.value)} coins"
+    let to = if t.to is .Some(a) { a.text() } else { "nobody" }
+    let what = if t.creates { "deploy a contract from ${t.data.len()} bytes of code, with $coins" }
+        else if t.data.is_empty() { "send $coins to $to" }
+        else { "call $to with $coins and ${t.data.len()} bytes of data starting ${blood3.hex(t.data[0..std.num.min(4, t.data.len())])}" }
+    let most: Option<uint.U256> = try t.most_fee()
+    let fee = if most is .Some(x) { "${blood3.format_ether(x)} coins" } else { "more than anyone has" }
+    "Chain ${t.chain}: $what (gas at most $fee, nonce ${t.nonce})"
+}
+
+/// The list's contents. A signature goes on the end.
+priv fn body(t: Tx) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !(t.fee is .Legacy { .. }) { put_u64(mut out, t.chain) }
+    put_u64(mut out, t.nonce)
+    match t.fee {
+        .Market { most, tip } => { put_number(mut out, tip); put_number(mut out, most) },
+        .Fixed { price } | .Legacy { price } => put_number(mut out, price),
+    }
+    put_u64(mut out, t.gas)
+    if t.to is .Some(a) { put_bytes(mut out, a.bytes) } else { put_bytes(mut out, []) }
+    put_number(mut out, t.value)
+    put_bytes(mut out, t.data)
+    if !(t.fee is .Legacy { .. }) {
+        let list: Vec<u8> = []
+        for a in t.access {
+            let slots: Vec<u8> = []
+            for s in a.slots { put_bytes(mut slots, s) }
+            let one: Vec<u8> = []
+            put_bytes(mut one, a.at.bytes)
+            put_list(mut one, slots)
+            put_list(mut list, one)
+        }
+        put_list(mut out, list)
+    }
+    out
+}
+
+priv fn wrap(t: Tx, inside: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match t.fee { .Market { .. } => out.push(2), .Fixed { .. } => out.push(1), .Legacy { .. } => {} }
+    put_list(mut out, inside)
+    out
+}
+
+/// The hash that gets signed.
+priv fn digest(t: Tx) -> [u8; 32] {
+    let inside = body(t)
+    if t.fee is .Legacy { .. } { put_u64(mut inside, t.chain); put_u64(mut inside, 0); put_u64(mut inside, 0) }
+    std.crypto.keccak256(wrap(t, inside))
+}
+
+/// A signed transaction, ready for a node.
+@derive(Eq)
+pub struct Signed {
+    from: blood3.Address,
+    /// What the chain will know it by.
+    hash: [u8; 32],
+    chain: u64,
+    summary: str,
+    priv signed_for: u64,
+    priv raw: Vec<u8>,
+}
+
+/// It prints as its summary and hash. The bytes only come from `raw_for`.
+impl std.Show for Signed {
+    fn show(s: Signed, mut out: str) { out.push("${s.summary}, ${blood3.hex(s.hash)}") }
+}
+
+/// The bytes for `eth_sendRawTransaction`. Pass what the node answered to `eth_chainId`: they only come out if it's the
+/// chain that was signed for.
+pub fn Signed.raw_for(s: Signed, node_chain: u64) -> Vec<u8> fails { Error } {
+    if node_chain != s.signed_for { fail .WrongChain { signed_for: s.signed_for, node: node_chain } }
+    s.raw.clone()
+}
+
+/// Checks the transaction, signs it, then reads the result back and makes sure it is the same one, signed by this key.
+pub fn sign_tx(key: Key, t: Tx, limits: Limits) -> Signed fails { Error } {
+    t.check(limits)?
+    let s = sign_digest(key, digest(t))?
+    let inside = body(t)
+    if t.fee is .Legacy { .. } {
+        put_number(mut inside, uint.U256.from_u64(t.chain).wrapping_mul_u64(2).wrapping_add(uint.U256.from_u64(35 + s.recovery)))
+    } else { put_u64(mut inside, s.recovery) }
+    for half in [s.r, s.s] { put_number(mut inside, uint.U256.from_be_bytes(half)) }
+    let raw = wrap(t, inside)
+    let .Some(back) = read_tx(raw) else { fail .Faulty }
+    if back.tx != t || back.from != key.address { fail .Faulty }
+    Signed { from: key.address, hash: back.hash, chain: t.chain, summary: t.summary(), signed_for: t.chain, raw }
+}
+
+/// A signed transaction that was read from bytes, with the account that really signed it.
+@derive(Eq, Show)
+pub struct Opened { tx: Tx, from: blood3.Address, hash: [u8; 32] }
+
+/// Reads a signed transaction. `None` unless it is written the one right way, names its chain and carries a good
+/// signature with a low `s`. Blob and EIP-7702 transactions aren't understood.
+pub fn read_tx(raw: [u8]) -> Option<Opened> {
+    let out: Option<Opened> = try opened(raw)
+    out
+}
+
+priv fn opened(raw: [u8]) -> Opened fails { NotRlp } {
+    if raw.len == 0 { fail NotRlp {} }
+    let kind = raw[0]
+    let old = kind >= 192
+    if !old && kind != 1 && kind != 2 { fail NotRlp {} }
+    let all = Reader { at: if old { 0 } else { 1 }, end: raw.len }
+    let r = open_item(raw, mut all, true)?
+    if all.at != all.end { fail NotRlp {} }
+    let chain = if old { 0 } else { take_u64(raw, mut r)? }
+    let nonce = take_u64(raw, mut r)?
+    let first = take_number(raw, mut r)?
+    let fee = if kind == 2 { Fee.Market { tip: first, most: take_number(raw, mut r)? } } else if old { Fee.Legacy { price: first } } else { Fee.Fixed { price: first } }
+    let gas = take_u64(raw, mut r)?
+    let dest = take_bytes(raw, mut r)?
+    let to = blood3.Address.from_bytes(dest)
+    if to is .None && !dest.is_empty() { fail NotRlp {} }
+    let t = Tx { chain, nonce, gas, fee, to, creates: dest.is_empty(), value: take_number(raw, mut r)?, data: take_bytes(raw, mut r)? }
+    if !old {
+        let list = open_item(raw, mut r, true)?
+        while list.at < list.end {
+            let one = open_item(raw, mut list, true)?
+            let at = blood3.Address.from_bytes(take_bytes(raw, mut one)?) ?? fail NotRlp {}
+            let inner = open_item(raw, mut one, true)?
+            let slots: Vec<Vec<u8>> = []
+            while inner.at < inner.end {
+                let slot = take_bytes(raw, mut inner)?
+                if slot.len() != 32 { fail NotRlp {} }
+                slots.push(slot)
+            }
+            if one.at != one.end { fail NotRlp {} }
+            t.access.push(Access { at, slots })
+        }
+    }
+    let v = take_u64(raw, mut r)?
+    let recovery = v
+    if old {
+        if v < 37 { fail NotRlp {} }
+        t.chain = (v - 35) / 2
+        recovery = (v - 35) % 2
+    }
+    if recovery > 1 { fail NotRlp {} }
+    let sig_r = take_number(raw, mut r)?
+    let sig_s = take_number(raw, mut r)?
+    if r.at != r.end || t.chain == 0 || t.chain > MAX_CHAIN { fail NotRlp {} }
+    let .Some(who) = blood3.curve.signer_of(digest(t), sig_r.to_be_bytes(), sig_s.to_be_bytes(), recovery) else { fail NotRlp {} }
+    Opened { tx: t, from: blood3.Address { bytes: who }, hash: std.crypto.keccak256(raw) }
+}

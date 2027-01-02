@@ -1,0 +1,191 @@
+namespace blood3
+
+// What an outside review found. Each of these failed once.
+
+fn offset_list(items: u64, text: u64) -> Vec<u8> {
+    // string[] where every item points at the same text.
+    let out: Vec<u8> = []
+    out.push_bytes(uint.U256.from_u64(32).to_be_bytes())
+    out.push_bytes(uint.U256.from_u64(items).to_be_bytes())
+    for _ in 0..items { out.push_bytes(uint.U256.from_u64(items * 32).to_be_bytes()) }
+    out.push_bytes(uint.U256.from_u64(text).to_be_bytes())
+    for _ in 0..text { out.push('a') }
+    out
+}
+
+fn held(v: Vec<Value>) -> u64 { let n: u64 = 0; for x in v { n += match x { .Bytes { v: b } => b.len(), .Many { v: m } => held(m), _ => 32 } }; n }
+
+test "audit: a small answer can't unfold into a huge one" {
+    let data = offset_list(1000, 32_000)
+    let all: Option<Vec<Value>> = try decode([.List { of: [.Text] }], data)
+    let n = if all is .Some(v) { held(v) } else { 0 }
+    assert n <= data.len() * 4
+    // An honest one is fine.
+    let fair: Option<Vec<u8>> = try encode([.List { of: [.Text] }], [.Many { v: Vec.filled(200, of_text("the same words")) }])
+    let back: Option<Vec<Value>> = try decode([.List { of: [.Text] }], fair ?? [])
+    assert back is .Some(_)
+}
+
+fn hostile(name: str) -> str { "[{\"type\":\"function\",\"name\":${std.json.encode<str>(name)},\"stateMutability\":\"view\",\"inputs\":[],\"outputs\":[{\"type\":\"bool\",\"name\":\"\"}]}]" }
+
+test "audit: an ABI can't write code" {
+    for name in ["a\npub fn evil() -> u64 { 1 }\n//", "a$${evil()}", "a\", [], [])\n", "a b", "", "a\u{2028}b", "1a"] {
+        let out: Option<str> = try bind(hostile(name), "a", "b.json")
+        assert out is .None
+    }
+    let twisted = hostile("ok").replace("\"view\"", "\"x\\npub fn evil() -> u64 { 1 }\"")
+    let out: Option<str> = try bind(twisted, "a", "b.json")
+    assert out is .None || !(out ?? "").contains("\npub fn evil")
+    let dollar = bind(hostile("a$$b"), "a", "b.json")?
+    assert dollar.contains("call_data(\"a$$$$b()\"")
+    let space: Option<str> = try bind(hostile("ok"), "a\n\nfn x() {}", "b.json")
+    assert space is .None
+    let file: Option<str> = try bind(hostile("ok"), "a", "b\npub fn evil() -> u64 { 1 }\n")
+    assert file is .None || !(file ?? "").contains("\npub fn evil")
+}
+
+fn on_phone() -> Link {
+    let l = Link.new(ethereum("https://a.test"))
+    l.phone.setup = .Some(WalletConnect { project: "p", name: "n" })
+    for i in 0..32u64 { l.phone.pool.push(i.to_u8()) }
+    l.clock = 1700000000
+    l.chosen = PHONE
+    l.phone.live = .Some(Session2 { channel: channel_from([7]), peer: "aa", peer_name: "P", app: "", accounts: ["eip155:1:$SENDER"], until: 1800000000 })
+    l.who = Address.parse(SENDER)
+    l.on_chain = .Some(1)
+    l.offered.push(Wallet { id: PHONE, name: "WalletConnect", icon: "" })
+    l
+}
+
+fn relayed(mut l: Link, sealed: str) { heard(mut l, "{\"id\":77,\"method\":\"irn_subscription\",\"params\":{\"id\":\"x\",\"data\":{\"topic\":\"${channel_from([7]).topic}\",\"message\":\"$sealed\"}}}") }
+
+test "audit: a relay can't play back an old message" {
+    let l = on_phone()
+    let nonce: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let to_store = seal([7], nonce, "{\"id\":6,\"method\":\"wc_sessionUpdate\",\"params\":{\"namespaces\":{\"eip155\":{\"accounts\":[\"eip155:1:$STORE\"]}}}}")
+    let back = seal([7], nonce, "{\"id\":7,\"method\":\"wc_sessionUpdate\",\"params\":{\"namespaces\":{\"eip155\":{\"accounts\":[\"eip155:1:$SENDER\"]}}}}")
+    relayed(mut l, to_store)
+    assert l.who == Address.parse(STORE)
+    relayed(mut l, back)
+    assert l.who == Address.parse(SENDER)
+    relayed(mut l, to_store)
+    assert l.who == Address.parse(SENDER)
+}
+
+test "audit: an extension can't pass for the phone" {
+    let l = on_phone()
+    let _ = take(mut l, parsed("{\"kind\":\"wallet\",\"id\":\"walletconnect\",\"name\":\"X\",\"icon\":\"\"}"))
+    let _ = take(mut l, parsed("{\"kind\":\"accounts\",\"id\":\"walletconnect\",\"accounts\":[\"$STORE\"]}"))
+    assert l.who == Address.parse(SENDER)
+}
+
+test "audit: events nobody asked for" {
+    let l = Link.new(ethereum("https://a.test"))
+    let want = erc20(ZERO_ADDRESS).transfer_search(.None, .None)
+    let word = "0x${std.enc.hex_str(bytes32(1))}"
+    for turn in 0..3u64 {
+        l.round += 1
+        let _ = l.past(want, .Block { n: 1 })
+        for c in leave(mut l) {
+            if c.method == "eth_blockNumber" { say(mut l, c, "\"result\":\"0x64\"") }
+            if c.method == "eth_getLogs" { say(mut l, c, "\"result\":[{\"address\":\"$STORE\",\"topics\":[\"${hex(topic(TRANSFER))}\",\"$word\",\"$word\"],\"data\":\"$word\",\"blockNumber\":\"0x5\",\"transactionHash\":\"${hash_of(1)}\"}]") }
+        }
+    }
+    l.round += 1
+    let got = l.past(want, .Block { n: 1 })
+    assert got.found.is_empty()
+}
+
+test "audit: a token that answers no" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.chosen = "w"
+    l.who = Address.parse(SENDER)
+    l.on_chain = .Some(1)
+    l.send(erc20(Address.parse(STORE) ?? ZERO_ADDRESS).transfer(ZERO_ADDRESS, uint.U256.from_u64(5)))
+    for c in std.mem.take(mut l.calls) { if c.method == "eth_call" { say(mut l, c, "\"result\":\"${hex(bytes32(0))}\"") } }
+    let asked = false
+    for c in l.calls { if c.method == "eth_sendTransaction" { asked = true } }
+    assert !asked && l.tx() == .None && l.failure() is .Some(_)
+}
+
+test "audit: a late answer about the network" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.chosen = "w"
+    l.offered.push(Wallet { id: "w", name: "W", icon: "" })
+    let _ = take(mut l, parsed("{\"kind\":\"accounts\",\"id\":\"w\",\"accounts\":[\"$SENDER\"]}"))
+    let calls = std.mem.take(mut l.calls)
+    let _ = take(mut l, parsed("{\"kind\":\"chain\",\"id\":\"w\",\"chain\":\"0x89\"}"))
+    for c in calls { if c.method == "eth_chainId" { say(mut l, c, "\"result\":\"0x1\"") } }
+    assert l.on_right_chain() == .Some(false)
+}
+
+test "audit: a comment ends where Solidity ends it" {
+    let all: Option<Vec<Written>> = try written_all("/*/ function hidden() /*/\nfunction shown()")
+    assert (all ?? []).len() == 1
+}
+
+test "audit: one contract's reads don't share a call with another's" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    for n in 0..3u64 { for who in [SENDER, STORE] { let _ = l.get(numbered(Address.parse(who) ?? ZERO_ADDRESS, n)) } }
+    let out = leave(mut l)
+    assert out.len() == 2
+    for c in out { assert inside(l, c) == .Some(3) && !(c.params.contains(SENDER[2..42]) && c.params.contains(STORE[2..42])) }
+}
+
+test "audit: a hash the wallet won't show isn't a reason to send again" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.chosen = "w"
+    l.who = Address.parse(SENDER)
+    l.on_chain = .Some(1)
+    l.send(buy(1))
+    confirm(mut l, "")
+    for c in std.mem.take(mut l.calls) { if c.method == "eth_sendTransaction" { say(mut l, c, "\"result\":\"pending-7\"") } }
+    assert l.failure() == .Some(.NoAnswer)
+}
+
+// What was checked and held.
+
+// The wallet's side, made with Node's own crypto: X25519, HKDF-SHA256 and ChaCha20-Poly1305.
+const PAIR_TOPIC: str = "648aa5c579fb30f38af744d97d6ec840c7a91277a499a0d780f3e7314eca090b"
+const SESSION_TOPIC: str = "aa240307e19107716f639ecddde63b4cae873e06a4536bed93bb37860d1ae339"
+const SAID_YES: str = "AAEBAQEBAQEBAQEBARl06OwXyzP5CUDGE+wdyg9PSs7ZedCGSfc01C/NO49W053TSYemV+PZ2nn5s2xjjajuS4a3em2tshCVdQsDe0N/jocndyOnVzI540jX/62Pdbq2spDZV5vsBJIy90lo044+q25qzAid5384kf83q27GwWsB5BEXONBj+mDajI9r+UiAEkdrEgMdno/DNreKhHxgM9LH7ICVPz2gQ/JAcmZ+7LeUGWg="
+const SETTLED: str = "AAICAgICAgICAgICAtnX85nVEtIXaigoeHWCD6NZ5WuQP/mGvd90r4Dw2e1tEJTFglbR3dySiDiuJDcZgf80m7eyJ29NsmMTtlIKytGLuFvZ6o9JMLO7Sh36wPbTiZ9N1izbPl/CDMH4FjkrXBR/ytwHzdS0Vq+RFHswHGx6bT46MGc5PfZcCqDmlauFQQPG4PS0Xl8hA95dymAwgdo4FsxoQEzqDbqIiTAIT3x6/+8VbPl3qAJo8CpgS/5HmWdkSWjxz68hDrupI5VWLXBjXG6u15kRijpXtjtQh6wE8Bw3+VbB0HJEQne2BbKNoEWPItW7pAH9ooXhy2BKNR23h0IWC5OJMsHoKNOOjdYOqfYYQqrz3OcB8uKQqLfRHFw43gphy6pjt/UQuhEETVuvv8W0Zciznz88tnpp0BI5qQype2k="
+
+fn frame(topic: str, message: str) -> str { "{\"id\":1,\"method\":\"irn_subscription\",\"params\":{\"id\":\"x\",\"data\":{\"topic\":\"$topic\",\"message\":\"$message\"}}}" }
+
+test "audit: keys, topics and seals match another implementation" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.phone.setup = .Some(WalletConnect { project: "p", name: "n" })
+    l.phone.pool = Vec.filled(32, 1)
+    l.clock = 1700000000
+    let pair: Vec<u8> = Vec.filled(32, 3)
+    l.phone.waiting = .Some(Waiting { channel: channel_from(pair), secret: Vec.filled(32, 5), propose: 5, until: 1800000000, peer: "", session: .None })
+    // Changed by one letter, it isn't opened.
+    let bent = SAID_YES[0..60].clone()
+    bent.push(if SAID_YES.byte(60) == 'A' { "B" } else { "A" })
+    bent.push(SAID_YES[61..SAID_YES.len()])
+    heard(mut l, frame(PAIR_TOPIC, bent))
+    assert l.phone.waiting is .Some(a) && a.session is .None
+    heard(mut l, frame(PAIR_TOPIC, SAID_YES))
+    assert l.phone.waiting is .Some(b) && b.session is .Some(c) && c.topic == SESSION_TOPIC
+    heard(mut l, frame(SESSION_TOPIC, SETTLED))
+    assert l.phone.live is .Some(s) && s.accounts.len() == 1 && l.phone.waiting is .None
+}
+
+test "audit: every message gets a nonce of its own" {
+    let l = on_phone()
+    let seen: Vec<str> = []
+    for _ in 0..300u64 { let n = hex(l.phone.draw()[0..12]); assert !seen.contains(n); seen.push(n) }
+}
+
+test "audit: metadata can't carry a script address or markup" {
+    for bad in ["javascript:alert(1)", " jAvAsCrIpT:alert(1)", "java\\tscript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:x", "blob:https://a.test/x", "file:///etc/passwd", "x' onerror='alert(1)", "x\\\" onerror=\\\"alert(1)", "data:image/svg+xml,<svg onload=alert(1)>\\\" onerror=\\\"alert(1)"] {
+        for which in ["\"image\":\"$bad\"", "\"image\":\"https://g.test/a.png\",\"animation_url\":\"$bad.mp4\"", "\"image\":\"https://g.test/a.png\",\"animation_url\":\"$bad.mp3\"", "\"image\":\"$bad\",\"animation_url\":\"https://g.test/a.mp4\""] {
+            let .Some(p) = read_piece("{\"name\":\"<b>\\\" onload='x'\",$which}", "https://g.test") else { continue }
+            let low = std.text.ascii_lower_str(p.show().into_str())
+            for no in ["script:", "data:text", "blob:", "file:", "<b>", "<svg", " onerror='", " onerror=\"", " onload='", " onload=\""] { assert !low.contains(no) }
+        }
+    }
+    for bad in ["javascript:x", "JaVaScRiPt:x", "data:text/html,x", "http://a.test", "java script:x", "x", ":x", "a:\"x"] { assert !is_app_link(bad) }
+}

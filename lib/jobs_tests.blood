@@ -1,0 +1,271 @@
+namespace blood3
+
+const SENDER: str = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8"
+const STORE: str = "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc"
+
+fn hash_of(n: u64) -> str { hex(std.crypto.keccak256([n.to_u8()]).to_vec()) }
+fn buy(n: u64) -> Write { Write { to: Address.parse(STORE) ?? ZERO_ADDRESS, data: .Some([9, 9, 9, n.to_u8()]), value: uint.U256.from_u64(n) } }
+
+/// Connect, and take a transaction as far as the network.
+fn send_as(mut l: Link, who: Address, w: Write, hash: str) -> u64 {
+    l.chosen = "w"
+    l.who = .Some(who)
+    l.on_chain = .Some(l.chain.id)
+    l.calls = []
+    let _ = l.start(w)
+    confirm(mut l, hash)
+    l.front
+}
+
+fn confirm(mut l: Link, hash: str) {
+    for say_this in ["0x", hash.clone()] { for c in std.mem.take(mut l.calls) { if c.method == "eth_call" || c.method == "eth_sendTransaction" { say(mut l, c, "\"result\":\"$say_this\"") } } }
+}
+
+/// A chain with one busy account. Each of its transactions is in a block of its own.
+struct Ledger {
+    head: u64,
+    /// The block, nonce, hash, and what it does.
+    mined: Vec<(u64, u64, str, Write)>,
+    waiting: Vec<(u64, str, Write)>,
+    /// Whether it still knows how things were at past blocks.
+    archive: bool,
+    asked: u64,
+    bodies: u64,
+}
+
+fn ledger(head: u64) -> Ledger { Ledger { head, mined: [], waiting: [], archive: true, asked: 0, bodies: 0 } }
+
+fn tx_json(nonce: u64, hash: str, w: Write) -> str { "{\"hash\":\"$hash\",\"nonce\":\"${quantity(uint.U256.from_u64(nonce))}\",\"from\":\"$SENDER\",\"to\":${if w.creates { "null" } else { "\"${w.to.lower()}\"" }},\"value\":\"${quantity(w.value)}\",\"input\":\"${hex(w.data ?? [])}\"}" }
+
+fn Ledger.says(mut g: Ledger, c: Call) -> str {
+    g.asked += 1
+    match c.method {
+        "eth_blockNumber" => answer_block(g.head),
+        "eth_getTransactionReceipt" => {
+            for m in g.mined { let (b, _, h, w) = m.clone(); if c.params.contains(h) { return if w.creates { answer_created(ZERO_ADDRESS, b) } else { answer_receipt([]) } } }
+            "null"
+        },
+        "eth_getTransactionByHash" => { for m in g.waiting { let (n, h, w) = m.clone(); if c.params.contains(h) { return tx_json(n, h, w) } }; "null" },
+        "eth_getTransactionCount" => {
+            let at = g.head
+            if !c.params.contains("latest") {
+                if !g.archive { return "null" }
+                let .Some(v) = (parsed(c.params).at_view(1)) else { return "null" }
+                at = block_number(parse_quantity(v.as_str() ?? "") ?? uint.U256.ZERO)
+            }
+            let n: u64 = 5
+            for m in g.mined { let (b, k, _, _) = m.clone(); if b <= at { n = std.num.max(n, k + 1) } }
+            answer_block(n)
+        },
+        "eth_getBlockByNumber" => {
+            g.bodies += 1
+            let all: Vec<str> = ["{\"from\":\"$STORE\",\"nonce\":\"0x5\",\"hash\":\"${hash_of(200)}\",\"to\":null,\"value\":\"0x0\",\"input\":\"0x\"}"]
+            for m in g.mined { let (b, k, h, w) = m.clone(); if c.params.contains("\"${quantity(uint.U256.from_u64(b))}\"") { all.push(tx_json(k, h, w)) } }
+            "{\"transactions\":[${std.text.join(all, ",")}]}"
+        },
+        _ => "\"0x\"",
+    }
+}
+
+fn turns(mut l: Link, mut g: Ledger, n: u64) {
+    for _ in 0..n {
+        tick(mut l)
+        while !l.calls.is_empty() { for c in std.mem.take(mut l.calls) { let s = g.says(c); say(mut l, c, "\"result\":$s") } }
+    }
+}
+
+fn me() -> Address { Address.parse(SENDER) ?? ZERO_ADDRESS }
+
+/// One transaction, seen waiting, then `instead` is mined under its nonce in `block`.
+fn replaced_by(mut g: Ledger, w: Write, instead: Write, block: u64) -> Link {
+    let l = Link.new(test_chain())
+    let _ = send_as(mut l, me(), w, hash_of(1))
+    g.waiting = [(5, hash_of(1), w.clone())]
+    turns(mut l, mut g, 2)
+    assert l.tx() is .Sent { .. } && l.swap() is .None
+    g.waiting = []
+    g.mined.push((block, 5, hash_of(2), instead.clone()))
+    turns(mut l, mut g, 6)
+    l
+}
+
+test "a speed-up is followed to its end" {
+    for block in [1000u64, 999, 998, 870, 3, 0] {
+        let g = ledger(1000)
+        let l = replaced_by(mut g, buy(1), buy(1), block)
+        assert l.tx() == .Done { hash: hash_of(2), logs: [] } && l.failure() is .None
+        assert l.swap() == .Some(Swap { was: hash_of(1), hash: hash_of(2), how: .SameThing })
+        // It halves its way there, so it reads one block in full.
+        assert g.bodies == 1 && g.asked < 60
+    }
+}
+
+test "a speed-up of a new contract" {
+    let g = ledger(50)
+    let l = replaced_by(mut g, create([1, 2], [], []), create([1, 2], [], []), 49)
+    assert l.tx() is .Done { .. } && l.created() == .Some(Created { at: ZERO_ADDRESS, block: 49 })
+}
+
+test "cancelled, or swapped for something else" {
+    let g = ledger(1000)
+    let l = replaced_by(mut g, buy(1), transfer(me(), uint.U256.ZERO), 990)
+    assert l.tx() == .None && l.failure() == .Some(.Replaced) && l.swap() == .Some(Swap { was: hash_of(1), hash: hash_of(2), how: .Cancelled })
+    assert l.why().contains("cancelled") && !l.is_busy()
+    for other in [buy(2), transfer(me(), uint.U256.from_u64(1)), transfer(ZERO_ADDRESS, uint.U256.ZERO)] {
+        let g = ledger(1000)
+        let l = replaced_by(mut g, buy(1), other, 990)
+        assert l.failure() == .Some(.Replaced)
+        let .Some(s) = l.swap() else { fail std.NotFound {} }
+        assert s.how == .SomethingElse && l.why().contains("different")
+    }
+    // Sending yourself nothing was the plan all along.
+    let g = ledger(1000)
+    assert replaced_by(mut g, transfer(me(), uint.U256.ZERO), transfer(me(), uint.U256.ZERO), 990).tx() is .Done { .. }
+}
+
+test "an RPC that forgets the past still shows the newest blocks" {
+    let g = ledger(1000)
+    g.archive = false
+    let l = replaced_by(mut g, buy(1), buy(1), 995)
+    assert l.tx() is .Done { .. } && g.bodies <= 7
+    let far = ledger(1000)
+    far.archive = false
+    let k = replaced_by(mut far, buy(1), buy(1), 900)
+    // Not found, so it's only known to be replaced.
+    assert k.tx() == .None && k.failure() == .Some(.Replaced) && k.swap() is .None && far.bodies == 24
+    assert k.why().contains("sped up or cancelled")
+}
+
+test "a late receipt isn't a replacement" {
+    let l = Link.new(test_chain())
+    let g = ledger(100)
+    let _ = send_as(mut l, me(), buy(1), hash_of(1))
+    g.waiting = [(5, hash_of(1), buy(1))]
+    turns(mut l, mut g, 1)
+    g.mined = [(99, 5, hash_of(1), buy(1))]
+    for _ in 0..12u64 {
+        tick(mut l)
+        while !l.calls.is_empty() { for c in std.mem.take(mut l.calls) { let s = if c.method == "eth_getTransactionReceipt" { "null" } else { g.says(c) }; say(mut l, c, "\"result\":$s") } }
+    }
+    assert l.tx() is .Sent { .. } && l.swap() is .None
+    turns(mut l, mut g, 1)
+    assert l.tx() is .Done { .. }
+}
+
+test "several at once" {
+    let l = Link.new(test_chain())
+    let g = ledger(100)
+    let a = send_as(mut l, me(), buy(1), hash_of(1))
+    // `send` still waits its turn, and `start` doesn't have to.
+    l.send(buy(9))
+    assert l.is_busy() && l.calls.is_empty() && l.jobs().len() == 1
+    let b = l.start(buy(2), "second") ?? 0
+    assert b > 0 && l.tx() == .Checking && !l.can_start() && l.start(buy(3)) is .None
+    confirm(mut l, hash_of(2))
+    let c = l.start(buy(3), "third") ?? 0
+    for q in std.mem.take(mut l.calls) { say(mut l, q, REVERTED) }
+    assert l.failure() is .Some(.Refused { .. }) && l.can_start() && !l.is_busy()
+    let all = l.jobs()
+    assert all.len() == 3 && all[1].label == "second" && all[1].hash == hash_of(2) && all[2].failure is .Some(.Refused { .. }) && !all[2].is_open()
+    assert l.why_job(all[2]).contains("refused") && l.why_job(all[0]).is_empty()
+    // The first is cancelled, the second goes through.
+    g.waiting = [(5, hash_of(1), buy(1)), (6, hash_of(2), buy(2))]
+    turns(mut l, mut g, 1)
+    g.mined = [(101, 5, hash_of(8), transfer(me(), uint.U256.ZERO)), (101, 6, hash_of(2), buy(2))]
+    g.head = 103
+    turns(mut l, mut g, 5)
+    let .Some(first) = l.job(a) else { fail std.NotFound {} }
+    let .Some(second) = l.job(b) else { fail std.NotFound {} }
+    assert first.failure == .Some(.Replaced) && first.swap == .Some(Swap { was: hash_of(1), hash: hash_of(8), how: .Cancelled }) && second.tx is .Done { .. } && second.swap is .None
+    // What happened to older ones doesn't speak over the newest.
+    assert l.failure() is .Some(.Refused { .. })
+    l.forget_job(c)
+    assert l.jobs().len() == 2 && l.failure() is .None
+    l.forget_finished()
+    assert l.jobs().is_empty()
+}
+
+test "the list doesn't grow without end, and `send` leaves nothing behind" {
+    let l = Link.new(test_chain())
+    for n in 0..40u64 { let _ = send_as(mut l, me(), buy(n), hash_of(n)) }
+    assert l.jobs().len() == 32 && !l.can_start()
+    let k = Link.new(test_chain())
+    let g = ledger(9)
+    for n in 0..3u64 {
+        k.who = .Some(me())
+        k.on_chain = .Some(1)
+        k.send(buy(n))
+        confirm(mut k, hash_of(n))
+        g.mined.push((9, 5 + n, hash_of(n), buy(n)))
+        turns(mut k, mut g, 1)
+        assert k.tx() is .Done { .. } && k.jobs().len() == 1
+    }
+    k.clear()
+    assert k.jobs().is_empty() && k.tx() == .None
+}
+
+test "changing account or network doesn't lose what was sent" {
+    let l = Link.new(test_chain())
+    let g = ledger(100)
+    let a = send_as(mut l, me(), buy(1), hash_of(1))
+    let _ = l.start(buy(2))
+    for q in std.mem.take(mut l.calls) { say(mut l, q, REVERTED) }
+    g.waiting = [(5, hash_of(1), buy(1))]
+    turns(mut l, mut g, 1)
+    l.disconnect()
+    l.use_chain(Chain { id: 2, name: "U", rpc: "https://u.test" })
+    assert l.account() is .None && l.chain().id == 2
+    tick(mut l)
+    for c in l.calls { if c.method == "eth_getTransactionReceipt" { assert c.rpc == "https://a.test" } }
+    l.calls = []
+    l.pending = []
+    g.mined = [(100, 5, hash_of(3), buy(1))]
+    turns(mut l, mut g, 6)
+    let .Some(j) = l.job(a) else { fail std.NotFound {} }
+    assert j.tx == .Done { hash: hash_of(3), logs: [] } && j.chain.id == 1 && l.tx() == .None
+}
+
+/// The example in the notes: a button, and a list of what's going on.
+struct Stall {}
+impl Page for Stall {
+    fn view(mut _p: Stall, mut link: Link) -> html.Html {
+        let list = html.each(link.jobs(), { j => html"<li>${j.label}: ${if j.is_open() { "on its way" } else { "finished" }} ${link.why_job(j)}</li>" })
+        html"<button data-on='buy' ${html.flag("disabled", !link.can_start())}>Buy</button><ul>$list</ul>"
+    }
+    fn on(mut _p: Stall, mut link: Link, event: Event) {
+        match event.name {
+            "connect" => link.connect("pretend"),
+            "buy" => { let _ = link.start(buy(1), "Item ${event.value}") },
+            "tidy" => link.forget_finished(),
+            _ => link.pretend_wallet("W"),
+        }
+    }
+    fn pretend(mut _p: Stall, _link: Link, call: Call) -> Option<str> {
+        match call.method {
+            "eth_requestAccounts" => .Some(answer_account(me())),
+            "eth_chainId" => .Some("\"0x1\""),
+            "eth_call" => .Some("\"0x\""),
+            "eth_sendTransaction" => .Some("\"${hash_of(call.id)}\""),
+            "eth_getTransactionReceipt" => .Some(answer_receipt([])),
+            _ => .None,
+        }
+    }
+}
+
+test "a page that sells several things at once" {
+    let s = stage(Stall {}, test_chain())
+    s.press("setup")
+    s.press("connect")
+    s.wait()
+    s.press("buy", "1")
+    assert s.html().contains("disabled") && s.html().contains("Item 1: on its way")
+    play(mut s, "{\"kind\":\"beat\"}")
+    play(mut s, "{\"kind\":\"beat\"}")
+    assert !s.html().contains("disabled")
+    s.press("buy", "2")
+    assert s.html().contains("Item 1: on its way") && s.html().contains("Item 2: on its way")
+    s.wait()
+    assert s.html().contains("Item 1: finished") && s.html().contains("Item 2: finished")
+    s.press("tidy")
+    assert !s.html().contains("Item")
+}

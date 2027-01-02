@@ -1,0 +1,106 @@
+namespace blood3.node
+
+// Who signed something.
+
+/// Half the size of the curve's group. Every signature has a twin above it, which is refused.
+const HALF: uint.U256 = uint.U256 { limbs: [0xdfe92f46681b20a0, 0x5d576e7357a4501d, 0xffffffffffffffff, 0x7fffffffffffffff] }
+
+/// The public key behind a signature, as 64 bytes. All the curve work in this package goes through here.
+fn recover(digest: [u8], r: [u8], s: [u8], recovery_id: u64) -> Option<[u8; 64]> { blood3.curve.recover(digest, r, s, recovery_id) }
+
+/// Who signed a 32-byte hash. `None` unless it's exactly 65 bytes, `v` is 27 or 28, and `s` is in the lower half.
+pub fn signer(digest: [u8], signature: [u8]) -> Option<blood3.Address> {
+    if digest.len() != 32 || signature.len() != 65 { return .None }
+    let v = signature[64].to_u64()
+    if v != 27 && v != 28 { return .None }
+    let s: Option<uint.U256> = try uint.U256.from_be_slice(signature[32..64])
+    let .Some(low) = s else { return .None }
+    if low.is_zero() || low.gt(HALF) { return .None }
+    let .Some(key) = recover(digest, signature[0..32], signature[32..64], v - 27) else { return .None }
+    blood3.Address.from_bytes(std.crypto.keccak256(key)[12..32])
+}
+
+/// Who signed a plain message with an ordinary account.
+pub fn message_signer(text: str, signature: [u8]) -> Option<blood3.Address> { signer(blood3.message_digest(text), signature) }
+
+/// Who signed typed data with an ordinary account.
+pub fn typed_signer(t: blood3.Typed, signature: [u8]) -> Option<blood3.Address> { let .Some(d) = t.digest() else { return .None }; signer(d, signature) }
+
+/// Contract wallets sign with more bytes, but not without end.
+const LONGEST: u64 = 16_384
+
+fn yes() -> Vec<u8> { let out = blood3.selector("isValidSignature(bytes32,bytes)"); while out.len() < 32 { out.push(0) }; out }
+
+fn is_yes(answer: Vec<u8>) -> bool { answer.len() >= 32 && answer[0..32] == yes() }
+
+fn question_for(digest: [u8], signature: [u8]) -> Option<Vec<u8>> {
+    blood3.call_data("isValidSignature(bytes32,bytes)", [.Fixed { size: 32 }, .Bytes], [.Bytes { v: digest.to_vec() }, .Bytes { v: signature.to_vec() }])
+}
+
+/// Whether `who` signed this 32-byte hash. An ordinary account is checked here, without asking anyone. A
+/// contract wallet is asked through the RPC (ERC-1271), also when it isn't on the chain yet (ERC-6492). For
+/// those the RPC's word is all there is.
+pub fn Node.is_signed(mut n: Node, who: blood3.Address, digest: [u8], signature: [u8]) -> bool needs { Wire, std.sys.Clock } fails { Trouble } {
+    if digest.len() != 32 || signature.is_empty() || signature.len() > LONGEST || who == blood3.ZERO_ADDRESS { return false }
+    if signer(digest, signature) == .Some(who) { return true }
+    let there = !n.code(who)?.is_empty()
+    let inner = signature.to_vec()
+    if wrapped(signature) is .Some(w) {
+        if !there { return n.would_sign(who, digest, w)? }
+        inner = w.signature.clone()
+    }
+    if !there { return false }
+    let .Some(data) = question_for(digest, inner) else { return false }
+    let answer = n.simulate(blood3.Write { to: who, data: .Some(data), value: uint.U256.ZERO }, blood3.ZERO_ADDRESS) catch { Trouble.Refused { .. } | Trouble.Denied { .. } | Trouble.TooBig => return false, _ => ? }
+    is_yes(answer)
+}
+
+/// Whether `who` signed a message. Like `is_signed`.
+pub fn Node.is_message_signed(mut n: Node, who: blood3.Address, text: str, signature: [u8]) -> bool needs { Wire, std.sys.Clock } fails { Trouble } { n.is_signed(who, blood3.message_digest(text), signature)? }
+
+/// A signature from a wallet that isn't on the chain yet, and the call that would put it there.
+struct Wrapped { factory: blood3.Address, call: Vec<u8>, signature: Vec<u8> }
+
+fn wrapped(s: [u8]) -> Option<Wrapped> {
+    if s.len() < 32 { return .None }
+    for i in 0..16u64 { let at = s.len() - 32 + i * 2; if s[at] != 0x64 || s[at + 1] != 0x92 { return .None } }
+    let out: Option<Wrapped> = try {
+        let all = blood3.decode([.Address, .Bytes, .Bytes], s[0..s.len() - 32])?
+        Wrapped { factory: blood3.as_address(all[0])?, call: blood3.as_bytes(all[1])?, signature: blood3.as_bytes(all[2])? }
+    }
+    out
+}
+
+/// Put the wallet on the chain and ask it, inside one `eth_call`, so nothing really happens. The factory and
+/// what to tell it come from a stranger. That's fine: the answer only counts if it comes from code at `who`,
+/// and only the right factory call can put code there.
+fn Node.would_sign(mut n: Node, who: blood3.Address, digest: [u8], w: Wrapped) -> bool needs { Wire, std.sys.Clock } fails { Trouble } {
+    let .Some(ask) = question_for(digest, w.signature) else { return false }
+    let code = trial(who, w, ask)
+    let answer = n.simulate(blood3.Write { to: blood3.ZERO_ADDRESS, data: .Some(code), value: uint.U256.ZERO, creates: true }, blood3.ZERO_ADDRESS) catch { Trouble.Refused { .. } | Trouble.Denied { .. } | Trouble.TooBig => return false, _ => ? }
+    answer.len() == 32 && is_yes(answer)
+}
+
+fn push(mut out: Vec<u8>, n: u64) { out.push_bytes([0x62, (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()]) }
+
+/// A tiny contract that lives only as long as the question: call the factory, ask the wallet, and answer
+/// with what it said.
+fn trial(who: blood3.Address, w: Wrapped, ask: Vec<u8>) -> Vec<u8> {
+    let build = w.call.len()
+    let all = build + ask.len()
+    let out: Vec<u8> = []
+    // CODECOPY(0, SIZE, all): both calls' data, which follow this code.
+    push(mut out, all); push(mut out, SIZE); push(mut out, 0); out.push(0x39)
+    // CALL(all gas, factory, 0, 0, build, 0, 0), and never mind how it went.
+    push(mut out, 0); push(mut out, 0); push(mut out, build); push(mut out, 0); push(mut out, 0); out.push(0x73); out.push_bytes(w.factory.bytes); out.push_bytes([0x5a, 0xf1, 0x50])
+    // STATICCALL(all gas, who, build, ask, 0, 0)
+    push(mut out, 0); push(mut out, 0); push(mut out, ask.len()); push(mut out, build); out.push(0x73); out.push_bytes(who.bytes); out.push_bytes([0x5a, 0xfa])
+    // RETURNDATACOPY(0, 0, size), then RETURN(0, size), or nothing at all if it failed.
+    out.push(0x3d); push(mut out, 0); push(mut out, 0); out.push_bytes([0x3e, 0x3d, 0x02]); push(mut out, 0); out.push(0xf3)
+    out.push_bytes(w.call)
+    out.push_bytes(ask)
+    out
+}
+
+/// The length of `trial`'s own code: fifteen pushes of four bytes, two addresses of 21 and eleven others.
+const SIZE: u64 = 113

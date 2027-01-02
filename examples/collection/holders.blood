@@ -1,0 +1,55 @@
+/// Writes who owns each token of an ERC-721 to a CSV file, from its Transfer events.
+namespace collection.holders
+
+struct Held { id: uint.U256, step: u64, owner: blood3.Address }
+
+/// `token,owner` for every token that hasn't been burned.
+fn csv(moves: Vec<blood3.Found<collection.nft.Transfer>>) -> str {
+    let all: Vec<Held> = []
+    for i in 0..moves.len() { all.push(Held { id: moves[i].event.token_id, step: i, owner: moves[i].event.to }) }
+    all.sort_by { a, b => if a.id == b.id { a.step.cmp(b.step) } else { a.id.cmp(b.id) } }
+    let out = "token,owner\n"
+    for i in 0..all.len() {
+        // Only the last move of each token counts.
+        if i + 1 < all.len() { if all[i + 1].id == all[i].id { continue } }
+        if all[i].owner != blood3.ZERO_ADDRESS { out.push("${all[i].id},${all[i].owner}\n") }
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let id: Option<u64> = if args.len() == 5 { try std.num.parse_u64(args[1]) } else { .None }
+        let first: Option<u64> = if args.len() == 5 { try std.num.parse_u64(args[3]) } else { .None }
+        let nft: Option<blood3.Address> = if args.len() == 5 { blood3.Address.parse(args[2]) } else { .None }
+        let (.Some(chain_id), .Some(from), .Some(address)) = (id, first, nft) else {
+            std.sys.Stdio.eprintln("usage: blood run collection.holders.main -- RPC CHAIN_ID CONTRACT FIRST_BLOCK OUT.csv")
+            return 2
+        }
+        let chain = blood3.Chain { id: chain_id, name: "", rpc: args[0].clone() }
+        // tls.Unaudited is all Blood, and fine for reading public data. The notes say more.
+        provide { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Reactor(blood3.node.web_config(chain)), blood3.node.Wire.Web } {
+            try {
+                let node = blood3.node.Node.new(chain)
+                // The newest dozen blocks can still change.
+                let head = node.block_number()?
+                let end = if head > 12 { head - 12 } else { 0 }
+                let moves = node.past(collection.nft.at(address).transfer_search(.None, .None, .None), .Block { n: from }, .Some(end))?
+                let saved = try { std.sys.write_text(args[4], csv(moves))?; true } catch { std.sys.IoError { .. } => false }
+                std.sys.Stdio.eprintln(if saved { "${moves.len()} transfers up to block $end, written to ${args[4]}" } else { "holders: can't write ${args[4]}" })
+                if saved { 0 } else { 1 }
+            } catch { e => { std.sys.Stdio.eprintln("holders: ${e.words()}"); 1 } }
+        }
+    }
+}
+
+fn moved(id: u64, to: blood3.Address) -> blood3.Found<collection.nft.Transfer> {
+    blood3.Found { event: collection.nft.Transfer { from_: blood3.ZERO_ADDRESS, to, token_id: uint.U256.from_u64(id) }, block: 1, tx: "" }
+}
+
+test "the last owner counts, and burned tokens have none" {
+    let ann = blood3.Address.parse("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") ?? blood3.ZERO_ADDRESS
+    let bo = blood3.Address.parse("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") ?? blood3.ZERO_ADDRESS
+    assert csv([moved(10, ann), moved(2, ann), moved(3, bo), moved(2, bo), moved(3, blood3.ZERO_ADDRESS)]) == "token,owner\n2,$bo\n10,$ann\n"
+}

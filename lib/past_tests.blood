@@ -88,11 +88,10 @@ test "fees are asked for only when you set them" {
 
 test "a transaction that was sped up in the wallet doesn't wait forever" {
     let l = Link.new(test_chain())
-    l.now = .Sent { hash: "0xaa", ticks: 0 }
-    l.who = .Some(ZERO_ADDRESS)
+    send_as(mut l, ZERO_ADDRESS, transfer(ZERO_ADDRESS, uint.U256.from_u64(1)), "${hex(bytes32(170))}")
     for _ in 0..9u64 {
         tick(mut l)
-        for c in l.calls.clone() {
+        while !l.calls.is_empty() { for c in std.mem.take(mut l.calls) {
             let say = match c.method {
                 "eth_getTransactionByHash" => "{\"nonce\":\"0x5\",\"from\":\"${ZERO_ADDRESS.lower()}\"}",
                 "eth_getTransactionCount" => "\"0x6\"",
@@ -100,8 +99,7 @@ test "a transaction that was sped up in the wallet doesn't wait forever" {
             }
             let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},\"result\":$say}]}")
             if m is .Some(v) { let _ = take(mut l, v) }
-        }
-        l.calls = []
+        } }
     }
     assert l.tx() == .None && l.failure() == .Some(.Replaced)
 }

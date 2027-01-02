@@ -1,0 +1,138 @@
+namespace blood3.node
+
+// Blocks, transactions and receipts, read strictly: an answer about something else than what was asked is refused.
+
+@derive(Eq, Show)
+pub struct Block {
+    number: u64,
+    hash: str,
+    /// The hash of the block before it.
+    parent: str,
+    /// In seconds.
+    time: u64,
+    /// In wei per gas. `None` on chains without EIP-1559.
+    base_fee: Option<uint.U256>,
+    gas_limit: u64,
+    /// The hashes of its transactions.
+    transactions: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct Transaction {
+    hash: str,
+    from: blood3.Address,
+    /// `None` when it made a contract.
+    to: Option<blood3.Address>,
+    value: uint.U256,
+    nonce: u64,
+    data: Vec<u8>,
+    /// `None` while it's waiting.
+    block: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct Receipt {
+    tx: str,
+    /// Whether it did what it was meant to.
+    ok: bool,
+    block: u64,
+    block_hash: str,
+    from: blood3.Address,
+    to: Option<blood3.Address>,
+    /// The contract it made, if it made one.
+    created: Option<blood3.Address>,
+    gas_used: u64,
+    /// What it paid per gas, in wei.
+    gas_price: uint.U256,
+    logs: Vec<blood3.Log>,
+}
+
+/// A 32-byte hash in lowercase, or `None`.
+fn hash_in(v: std.json.Value, key: str) -> Option<str> {
+    let s = std.text.ascii_lower_str(word_at(v, key))
+    if is_hash(s) { .Some(s) } else { .None }
+}
+
+fn is_hash(s: str) -> bool { if s.len() != 66 { return false }; blood3.unhex(s) is .Some(_) }
+
+fn need<T: std.Clone>(x: Option<T>, what: str) -> T fails { Trouble } { if x is .Some(v) { v.clone() } else { fail .Odd { what: what.clone() } } }
+
+fn count_at(v: std.json.Value, key: str) -> Option<u64> { if blood3.parse_quantity(word_at(v, key)) is .Some(n) { .Some(small(n)) } else { .None } }
+
+fn address_at(v: std.json.Value, key: str) -> Option<blood3.Address> { blood3.Address.parse(std.text.ascii_lower_str(word_at(v, key))) }
+
+/// An address that may be missing, but not wrong.
+fn maybe_address(v: std.json.Value, key: str) -> Option<blood3.Address> fails { Trouble } {
+    let f = v.get_view(key)
+    if f is .Some(x) { if !x.is_null() { return .Some(need(address_at(v, key), key)?) } }
+    .None
+}
+
+fn block_in(v: std.json.Value) -> Block fails { Trouble } {
+    let transactions: Vec<str> = []
+    let list = v.get_view("transactions")
+    if list is .Some(all) { for i in 0..all.len() { let one = all.at_view(i); if one is .Some(x) { let s = std.text.ascii_lower_str(x.as_str() ?? ""); if !is_hash(s) { fail .Odd { what: "a transaction without a hash" } }; transactions.push(s) } } }
+    Block {
+        number: need(count_at(v, "number"), "a block without a number")?,
+        hash: need(hash_in(v, "hash"), "a block without a hash")?,
+        parent: need(hash_in(v, "parentHash"), "a block without a parent")?,
+        time: need(count_at(v, "timestamp"), "a block without a time")?,
+        base_fee: blood3.parse_quantity(word_at(v, "baseFeePerGas")),
+        gas_limit: count_at(v, "gasLimit") ?? 0,
+        transactions,
+    }
+}
+
+/// One block, or `None` if the chain isn't there yet.
+pub fn Node.block(mut n: Node, at: u64) -> Option<Block> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let v = n.ask_raw("eth_getBlockByNumber", "[\"${number(at)}\",false]")?
+    if v.is_null() { return .None }
+    let b = block_in(v)?
+    if b.number != at { fail .Odd { what: "it sent another block" } }
+    .Some(b)
+}
+
+/// The newest block.
+pub fn Node.newest(mut n: Node) -> Block needs { Wire, std.sys.Clock } fails { Trouble } { block_in(n.ask_raw("eth_getBlockByNumber", "[\"latest\",false]")?)? }
+
+/// One transaction, or `None` if the RPC doesn't know it.
+pub fn Node.transaction(mut n: Node, hash: str) -> Option<Transaction> needs { Wire, std.sys.Clock } fails { Trouble } {
+    if !is_hash(hash) { fail .BadArguments }
+    let v = n.ask_raw("eth_getTransactionByHash", "[\"$hash\"]")?
+    if v.is_null() { return .None }
+    if hash_in(v, "hash") != .Some(std.text.ascii_lower_str(hash)) { fail .Odd { what: "it sent another transaction" } }
+    .Some(Transaction {
+        hash: std.text.ascii_lower_str(hash),
+        from: need(address_at(v, "from"), "a transaction from nobody")?,
+        to: maybe_address(v, "to")?,
+        value: need(blood3.parse_quantity(word_at(v, "value")), "a transaction without a value")?,
+        nonce: need(count_at(v, "nonce"), "a transaction without a nonce")?,
+        data: need(blood3.unhex(word_at(v, "input")), "a transaction without data")?,
+        block: count_at(v, "blockNumber"),
+    })
+}
+
+/// What happened to a transaction, or `None` while it isn't in a block. Check `ok`: a failed one has a receipt too.
+pub fn Node.receipt(mut n: Node, hash: str) -> Option<Receipt> needs { Wire, std.sys.Clock } fails { Trouble } {
+    if !is_hash(hash) { fail .BadArguments }
+    let v = n.ask_raw("eth_getTransactionReceipt", "[\"$hash\"]")?
+    if v.is_null() { return .None }
+    if hash_in(v, "transactionHash") != .Some(std.text.ascii_lower_str(hash)) { fail .Odd { what: "it sent another receipt" } }
+    let status = word_at(v, "status")
+    if status != "0x1" && status != "0x0" { fail .Odd { what: "a receipt that doesn't say how it went" } }
+    let logs: Vec<blood3.Log> = []
+    let list = v.get_view("logs")
+    if list is .Some(all) { for i in 0..all.len() { let one = all.at_view(i); if one is .Some(x) { logs.push(need(blood3.log_from(x), "a broken event")?) } } }
+    .Some(Receipt {
+        tx: std.text.ascii_lower_str(hash),
+        ok: status == "0x1",
+        block: need(count_at(v, "blockNumber"), "a receipt without a block")?,
+        block_hash: need(hash_in(v, "blockHash"), "a receipt without a block")?,
+        from: need(address_at(v, "from"), "a receipt from nobody")?,
+        to: maybe_address(v, "to")?,
+        created: maybe_address(v, "contractAddress")?,
+        gas_used: need(count_at(v, "gasUsed"), "a receipt without its gas")?,
+        gas_price: blood3.parse_quantity(word_at(v, "effectiveGasPrice")) ?? uint.U256.ZERO,
+        logs,
+    })
+}

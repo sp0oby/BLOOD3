@@ -1,0 +1,160 @@
+namespace blood3.curve
+
+// Points on y^2 = x^3 + 7, held as (X : Y : Z) with x = X/Z and y = Y/Z. The point at infinity is (0 : 1 : 0).
+// Adding and doubling use the complete formulas for a = 0 from Renes, Costello and Batina, "Complete addition
+// formulas for prime order elliptic curves" (2015), algorithms 7 and 9. They are right for every pair of points,
+// infinity and equal points included, so there are no special cases to branch on.
+
+priv struct Point { priv x: Limbs, priv y: Limbs, priv z: Limbs }
+
+/// Somewhere to work, so that secrets stay in one place and can be wiped.
+priv struct Work { priv a: Limbs, priv b: Limbs, priv c: Limbs, priv d: Limbs, priv e: Limbs, priv x: Limbs, priv y: Limbs, priv z: Limbs }
+
+priv fn work() -> Work { Work { a: ZERO, b: ZERO, c: ZERO, d: ZERO, e: ZERO, x: ZERO, y: ZERO, z: ZERO } }
+
+priv fn wipe_work(mut w: Work) {
+    wipe(mut w.a); wipe(mut w.b); wipe(mut w.c); wipe(mut w.d); wipe(mut w.e)
+    wipe(mut w.x); wipe(mut w.y); wipe(mut w.z)
+}
+
+priv fn wipe_point(mut p: Point) { wipe(mut p.x); wipe(mut p.y); wipe(mut p.z) }
+
+priv fn infinity() -> Point { Point { x: ZERO, y: ONE, z: ZERO } }
+
+priv const GX: Limbs = Limbs { v: [0x59f2815b16f81798, 0x029bfcdb2dce28d9, 0x55a06295ce870b07, 0x79be667ef9dcbbac] }
+priv const GY: Limbs = Limbs { v: [0x9c47d08ffb10d4b8, 0xfd17b448a6855419, 0x5da4fbfc0e1108a8, 0x483ada7726a3c465] }
+
+/// p = p + q
+priv fn add(mut p: Point, q: Point, mut w: Work) {
+    w.a = fe_mul(p.x, q.x)
+    w.b = fe_mul(p.y, q.y)
+    w.c = fe_mul(p.z, q.z)
+    w.d = fe_sub(fe_mul(fe_add(p.x, p.y), fe_add(q.x, q.y)), fe_add(w.a, w.b))
+    w.e = fe_sub(fe_mul(fe_add(p.y, p.z), fe_add(q.y, q.z)), fe_add(w.b, w.c))
+    w.y = fe_sub(fe_mul(fe_add(p.x, p.z), fe_add(q.x, q.z)), fe_add(w.a, w.c))
+    w.a = fe_add(fe_add(w.a, w.a), w.a)
+    w.c = fe_mul21(w.c)
+    w.z = fe_add(w.b, w.c)
+    w.b = fe_sub(w.b, w.c)
+    w.y = fe_mul21(w.y)
+    p.x = fe_sub(fe_mul(w.d, w.b), fe_mul(w.e, w.y))
+    p.y = fe_add(fe_mul(w.b, w.z), fe_mul(w.y, w.a))
+    p.z = fe_add(fe_mul(w.z, w.e), fe_mul(w.a, w.d))
+}
+
+/// p = p + p
+priv fn double(mut p: Point, mut w: Work) {
+    w.a = fe_sq(p.y)
+    w.z = fe_add(w.a, w.a)
+    w.z = fe_add(w.z, w.z)
+    w.z = fe_add(w.z, w.z)
+    w.b = fe_mul(p.y, p.z)
+    w.c = fe_mul21(fe_sq(p.z))
+    w.x = fe_mul(w.c, w.z)
+    w.y = fe_add(w.a, w.c)
+    w.a = fe_sub(w.a, fe_add(fe_add(w.c, w.c), w.c))
+    w.d = fe_mul(w.a, fe_mul(p.x, p.y))
+    p.y = fe_add(w.x, fe_mul(w.a, w.y))
+    p.z = fe_mul(w.b, w.z)
+    p.x = fe_add(w.d, w.d)
+}
+
+// Multiplying G. A number's 256 bits are 16 columns of 16 bits. Column by column, its bits pick one point from
+// each of four tables of 15, so it takes 64 additions and 15 doublings whatever the number is.
+
+@derive(Copy)
+priv struct Spot { priv x: Limbs, priv y: Limbs }
+
+/// How comb.blood was made. Only the tests run it.
+priv fn build_comb() -> [[Spot; 15]; 4] {
+    let w = work()
+    let tall: [Spot; 16] = [Spot { x: GX, y: GY }; 16]
+    for i in 1..16u64 {
+        let p = Point { x: tall[i - 1].x, y: tall[i - 1].y, z: ONE }
+        for _ in 0..16u64 { double(mut p, mut w) }
+        tall[i] = spot_of(p)
+    }
+    let out: [[Spot; 15]; 4] = [[Spot { x: ZERO, y: ZERO }; 15]; 4]
+    for c in 0..4u64 {
+        for d in 1..16u64 {
+            let p = infinity()
+            for j in 0..4u64 { if (d >> j) & 1 == 1 { add(mut p, Point { x: tall[4 * j + c].x, y: tall[4 * j + c].y, z: ONE }, mut w) } }
+            out[c][d - 1] = spot_of(p)
+        }
+    }
+    out
+}
+
+priv fn spot_of(p: Point) -> Spot {
+    let flip = fe_inverse(p.z)
+    Spot { x: settle(fe_mul(p.x, flip)), y: settle(fe_mul(p.y, flip)) }
+}
+
+/// The `digit`th point of a table, or infinity for 0. It reads all of them every time.
+priv fn pick(table: [Spot; 15], digit: u64, mut out: Point) {
+    out.x = ZERO
+    out.y = ONE
+    for i in 0..15u64 {
+        let hit = std.crypto.ct_mask_u64(std.crypto.ct_is_zero_u64(digit ^ (i + 1)))
+        out.x = choose(hit, table[i].x, out.x)
+        out.y = choose(hit, table[i].y, out.y)
+    }
+    out.z = Limbs { v: [std.crypto.ct_is_zero_u64(digit) ^ 1, 0, 0, 0] }
+}
+
+/// out = k * G. `mask` is any number but zero. It changes every intermediate value and not the answer.
+priv fn times_g(k: Limbs, mask: Limbs, mut out: Point, mut w: Work) {
+    let found = infinity()
+    // Infinity is (0 : anything : 0).
+    out.x = ZERO
+    out.y = mask
+    out.z = ZERO
+    for turn in 0..16u64 {
+        let at = 15 - turn
+        if turn > 0 { double(mut out, mut w) }
+        for c in 0..4u64 {
+            let low = 16 * c + at
+            let digit = bit_at(k, low) | (bit_at(k, low + 64) << 1) | (bit_at(k, low + 128) << 2) | (bit_at(k, low + 192) << 3)
+            pick(COMB[c], digit, mut found)
+            add(mut out, found, mut w)
+        }
+    }
+    wipe_point(mut found)
+}
+
+// From here on, only for public numbers: this looks at the bits.
+
+/// out = a * G + b * q
+priv fn times_both(a: Limbs, b: Limbs, q: Spot, mut out: Point) {
+    let w = work()
+    let base = Point { x: q.x, y: q.y, z: ONE }
+    let table: Vec<Point> = []
+    let p = infinity()
+    for _ in 0..16u64 {
+        table.push(Point { x: p.x, y: p.y, z: p.z })
+        add(mut p, base, mut w)
+    }
+    p = infinity()
+    for i in 0..64u64 {
+        if i > 0 { for _ in 0..4u64 { double(mut p, mut w) } }
+        let digit = nibble(b, 63 - i)
+        if digit != 0 { add(mut p, table[digit], mut w) }
+    }
+    times_g(a, ONE, mut out, mut w)
+    add(mut out, p, mut w)
+}
+
+/// x and y. `None` for infinity.
+priv fn flat(p: Point) -> Option<Spot> {
+    if none_set(settle(p.z)) == 1 { return .None }
+    .Some(spot_of(p))
+}
+
+/// The point with this x, and a y that is odd or even as asked. `None` if there isn't one.
+priv fn lift(x: Limbs, odd: u64) -> Option<Spot> {
+    if below(x, P) == 0 { return .None }
+    let .Some(root) = fe_root(fe_add(fe_mul(fe_sq(x), x), Limbs { v: [7, 0, 0, 0] })) else { return .None }
+    let y = settle(root)
+    if y.v[0] & 1 != odd { y = settle(fe_sub(ZERO, y)) }
+    .Some(Spot { x, y })
+}

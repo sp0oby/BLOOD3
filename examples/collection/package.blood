@@ -1,0 +1,6 @@
+/// Two small programs about an NFT collection: who holds it, and what was just minted.
+Package {
+    name: "collection"
+    entry: "collection.holders.main"
+    deps: [Dep { name: "blood3" }, Dep { name: "blood3.node", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "uint", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

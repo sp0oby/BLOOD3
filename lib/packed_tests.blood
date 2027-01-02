@@ -1,0 +1,57 @@
+namespace blood3
+
+fn spot(s: str) -> Address { Address.parse(std.text.ascii_lower_str(s)) ?? ZERO_ADDRESS }
+fn raw_of(s: str) -> Vec<u8> { unhex(s) ?? [] }
+fn big(n: u64) -> uint.U256 { uint.U256.from_u64(n) }
+fn packed_hex(kinds: Vec<Kind>, values: Vec<Value>) -> str { let out: Option<Vec<u8>> = try encode_packed(kinds, values); if out is .Some(b) { hex(b) } else { "refused" } }
+
+test "packing matches cast" {
+    let kinds: Vec<Kind> = [.Address, .Uint { bits: 16 }, .Int { bits: 24 }, .Bool, .Fixed { size: 3 }, .Text, .Bytes, .Uint { bits: 256 }]
+    let values: Vec<Value> = [of_address(spot(BOB)), of_u64(258), of_signed(Signed.from_i64(-2)), of_bool(true), of_bytes([0xaa, 0xbb, 0xcc]), of_text("hé"), of_bytes([1, 2]), of_u64(9)]
+    assert packed_hex(kinds, values) == PACKED_MIX
+    assert hex(hash_packed(kinds, values)?) == PACKED_MIX_HASH && hex(keccak(raw_of(PACKED_MIX))) == PACKED_MIX_HASH
+}
+
+test "packed lists match a contract's abi.encodePacked" {
+    let kinds: Vec<Kind> = [.List { of: [.Uint { bits: 16 }] }, .Array { of: [.Address], n: 2 }, .List { of: [.Bool] }, .List { of: [.Fixed { size: 3 }] }, .Int { bits: 8 }]
+    let values: Vec<Value> = [of_many([of_u64(1), of_u64(65535)]), of_many([of_address(spot(ME)), of_address(spot(BOB))]), of_many([of_bool(true), of_bool(false)]), of_many([of_bytes([0xaa, 0xbb, 0xcc])]), of_signed(Signed.from_i64(-3))]
+    let said = decode([.Bytes, .Fixed { size: 32 }], raw_of(PACKER_ANSWER))?
+    assert packed_hex(kinds, values) == hex(as_bytes(said[0])?) && hash_packed(kinds, values)? == as_bytes(said[1])?
+}
+
+test "what Solidity can't pack is refused" {
+    assert packed_hex([.List { of: [.Text] }], [of_many([])]) == "refused"
+    assert packed_hex([.List { of: [.List { of: [.Bool] }] }], [of_many([])]) == "refused"
+    assert packed_hex([.Tuple { of: [.Bool] }], [of_many([of_bool(true)])]) == "refused"
+    assert packed_hex([.Array { of: [.Bool], n: 2 }], [of_many([of_bool(true)])]) == "refused"
+    assert packed_hex([.Uint { bits: 8 }], [of_u64(256)]) == "refused" && packed_hex([.Bool], []) == "refused" && packed_hex([.Bool], [of_u64(1)]) == "refused"
+    assert packed_hex([.Fixed { size: 4 }], [of_bytes([1])]) == "refused" && packed_hex([], []) == "0x"
+}
+
+test "where new contracts go" {
+    for pair in NONCES.split("|") {
+        let p = pair.split(" ")
+        assert create_address(spot(ME), std.num.parse_u64(p[0])?) == spot(p[1])
+    }
+    for pair in CREATE_BY_CAST.split("|") {
+        let p = pair.split(" ")
+        assert create_address(spot(ME), std.num.parse_u64(p[0])?) == spot(p[1])
+    }
+    let _ = create_address(spot(ME), std.u64.MAX)
+}
+
+test "where CREATE2 puts a contract" {
+    let salt = big(42).to_be_bytes()
+    let factory = spot(AT_MAKER2)
+    assert create2_address_of(factory, salt, raw_of(CREATE2_CODE_HASH)) == .Some(spot(CREATE2_MADE)) && spot(CREATE2_CAST) == spot(CREATE2_MADE)
+    assert create2_address(factory, salt, [0x60, 0x80, 0x60, 0x40, 0x52]) == .Some(spot(CREATE2_SMALL))
+    assert create2_address(factory, [1], [1]) is .None && create2_address_of(factory, salt, [1]) is .None
+    // The first example in EIP-1014.
+    assert create2_address(ZERO_ADDRESS, uint.U256.ZERO.to_be_bytes(), [0]) == .Some(spot("0x4D1A2e2bB4F88F0250f26Ffff098B0b30B26BF38"))
+}
+
+test "checksums and gwei" {
+    assert is_checksummed("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+    for bad in ["0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD", "0x5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED", "", "0x", "é"] { assert !is_checksummed(bad) }
+    assert format_gwei(big(1_500_000_000)) == "1.5" && parse_gwei("0.000000001") == .Some(big(1)) && parse_gwei("0.0000000001") is .None && parse_gwei("30") == .Some(big(30_000_000_000))
+}

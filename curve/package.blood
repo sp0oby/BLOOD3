@@ -1,0 +1,7 @@
+/// secp256k1, the curve Ethereum signs with. Plain Blood: nothing to install, no files, no network.
+Package {
+    name: "blood3.curve"
+    version: "0.6.0"
+    caps: []
+    deps: []
+}

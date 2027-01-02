@@ -1,0 +1,218 @@
+namespace blood3
+
+const SHOP: str = """
+// A Solidity interface, as people paste it.
+struct Order { Item[2] items; bytes4 tag; }
+struct Item {
+    address payable maker;
+    uint[] prices;   /* in wei,
+                        each */
+    string memo;
+}
+function price() external view returns (uint256);
+function echo(Order calldata o, int24 n, bytes memory b) external pure returns (Shop.Order memory order, int24, bytes memory)
+function sell(Item calldata item) external payable;
+event Sold(address indexed who, string indexed tag, uint8[3] sizes, Item item, bytes32 indexed key);
+event Ping(uint256 indexed a, uint256 b) anonymous;
+error Nope(uint256 code, string why);
+constructor(address owner, uint256 cap) payable;
+receive() external payable;
+fallback(bytes calldata input) external returns (bytes memory);
+"""
+
+fn line(text: str) -> Written { let w: Option<Written> = try written(text); w ?? Written { what: .Error, name: "unread", inputs: [], outputs: [], mutability: "", anonymous: false } }
+fn part(name: str) -> Written {
+    let all: Option<Vec<Written>> = try written_all(SHOP)
+    for w in all ?? [] { if w.name == name { return w.clone() } }
+    line("")
+}
+fn wrong(text: str) -> str { try { let _ = written_all(text)?; "" } catch { BadText { why, line } => "$line: $why" } }
+
+fn item() -> Value { of_many([of_address(spot(BOB)), of_many([of_u64(1), of_u64(2)]), of_text("hi é")]) }
+
+test "lines hash the way cast does" {
+    for pair in FN_LINES.split("|") { let p = pair.split(" => "); assert hex(selector(line(p[0]).signature())) == p[1] }
+    for pair in EV_LINES.split("|") { let p = pair.split(" => "); assert hex(topic(line(p[0]).signature())) == p[1] }
+}
+
+test "calls and answers from text, against a real contract" {
+    let price = line("function price() view returns (uint256)")
+    assert hex(price.read(spot(AT_SHOP), []).data ?? []) == SHOP_PRICE_CALL && price.answer(raw_of(SHOP_PRICE_ANSWER)) == .Some([of_u64(42)])
+    let echo = part("echo")
+    let order = of_many([of_many([item(), of_many([of_address(spot(ME)), of_many([]), of_text("")])]), of_bytes([0xde, 0xad, 0xbe, 0xef])])
+    let sent = [order.clone(), of_signed(Signed.from_i64(-5)), of_bytes([1, 2])].to_vec()
+    assert hex(echo.data(sent) ?? []) == SHOP_ECHO_CALL
+    let .Some(back) = echo.answer(raw_of(SHOP_ECHO_ANSWER)) else { fail std.NotFound {} }
+    assert back == sent && echo.pick(back, "order") == .Some(order) && echo.pick(back, "nope") is .None
+    assert "${as_signed(back[1])?}" == "-5"
+    // The wrong number of values, or the wrong kind, never leaves the page.
+    assert echo.data([]) is .None && echo.data([of_u64(1), of_u64(1), of_u64(1)]) is .None && part("Sold").data([]) is .None
+    assert echo.answer([]) is .None && echo.answer([1, 2, 3]) is .None
+}
+
+test "payable functions, and ones that aren't" {
+    let sell = part("sell")
+    let w = sell.pay(spot(AT_SHOP), [item()], big(5))
+    assert hex(w.data ?? []) == SHOP_SELL_CALL && w.value == big(5) && w.to == spot(AT_SHOP)
+    assert sell.write(spot(AT_SHOP), [item()]).value.is_zero()
+    assert line("function stop()").write(ZERO_ADDRESS, []).data is .Some(_) && line("function stop()").pay(ZERO_ADDRESS, [], big(1)).data is .None
+    let made = part("").deploy([0x60], [of_address(spot(ME)), of_u64(9)])
+    assert made.creates && made.data == create([0x60], [.Address, .Uint { bits: 256 }], [of_address(spot(ME)), of_u64(9)]).data
+    assert sell.deploy([0x60], [item()]).data is .None
+}
+
+test "events from text, against a real contract" {
+    let sold = part("Sold")
+    let log = log_of(AT_SHOP, SHOP_SELL_TOPICS_0, SHOP_SELL_DATA_0)
+    let .Some(v) = sold.read_log(log) else { fail std.NotFound {} }
+    let key = keccak(std.bytes.of_str("k"))
+    assert v == [of_address(spot(ME)), of_bytes(keccak(std.bytes.of_str("hi é"))), of_many([of_u64(1), of_u64(2), of_u64(3)]), item(), of_bytes(key)]
+    let ping = part("Ping")
+    let other = log_of(AT_SHOP, SHOP_SELL_TOPICS_1, SHOP_SELL_DATA_1)
+    assert ping.read_log(other) == .Some([of_u64(5), of_u64(6)]) && sold.read_log(other) is .None && ping.read_log(log) is .None
+    assert sold.events(spot(AT_SHOP), [log.clone(), other]).len() == 1 && sold.events(ZERO_ADDRESS, [log]).is_empty()
+    // A search for an indexed text looks for its hash.
+    assert finds(sold.search(spot(AT_SHOP), [.Some(of_address(spot(ME))), .Some(of_text("hi é")), .Some(of_bytes(key))]), SHOP_SELL_TOPICS_0)
+    assert finds(ping.search(spot(AT_SHOP), [.Some(of_u64(5))]), SHOP_SELL_TOPICS_1) && finds(sold.search(spot(AT_SHOP), []), "${hex(topic(sold.signature()))} any any any")
+    // One that can't match anything never reaches the chain.
+    for s in [sold.search(ZERO_ADDRESS, [.None]), part("Nope").search(ZERO_ADDRESS, [])] { assert s.topics == [.Some([])] }
+    assert sold.search(ZERO_ADDRESS, [.Some(of_u64(1)), .None, .None]).topics[1] == .Some([])
+    assert line("event A(uint256[] indexed x)").search(ZERO_ADDRESS, [.Some(of_many([]))]).topics[1] == .Some([])
+}
+
+test "the contract's own errors, from text" {
+    let nope = part("Nope")
+    let data = raw_of(SHOP_BAD_ANSWER.replace("refused:", ""))
+    assert nope.reason(data) == .Some([of_u64(7), of_text("closed")]) && nope.pick(nope.reason(data) ?? [], "code") == .Some(of_u64(7))
+    assert nope.reason([]) is .None && nope.reason([1, 2, 3, 4]) is .None && line("error Nope(bool)").reason(data) is .None
+}
+
+test "asking and searching through a link" {
+    let l = Link.new(ethereum("https://a.test"))
+    let price = line("function price() view returns (uint256)")
+    l.round += 1
+    assert l.call(spot(AT_SHOP), price, []) is .None && l.reads() == .Loading
+    serve(mut l, [(SHOP_PRICE_CALL.clone(), SHOP_PRICE_ANSWER.clone())])
+    l.round += 1
+    assert l.call(spot(AT_SHOP), price, []) == .Some([of_u64(42)]) && l.reads() == .Ready
+    // An answer of another shape means it's another contract.
+    let pair = line("function price() view returns (uint256, bool)")
+    l.round += 1
+    assert l.call(spot(AT_SHOP), pair, []) is .None && l.reads() == .WrongContract
+    l.round += 1
+    let none = l.past_of(spot(AT_SHOP), part("Sold"), [.None], .Last { blocks: 5 })
+    assert none.complete && none.found.is_empty()
+}
+
+test "text that can't be read says why" {
+    let all: Vec<(str, str)> = [
+        ("functoin f()", "1: expected \"function\", \"event\", \"error\", \"struct\" or \"constructor\", but found \"functoin\""),
+        ("function f(uint7 x)", "1: there's no type called \"uint7\""), ("function f(uint08 x)", "1: there's no type called"), ("function f(Order o)", "1: there's no type called \"Order\""),
+        ("function f(uint256 x", "1: expected \",\" or \")\", but found the end"), ("function f(uint256,)", "1: expected a type, but found \")\""), ("function f", "1: expected \"(\", but found the end"),
+        ("function (uint256)", "1: expected the name of a function"), ("function f() veiw", "1: \"veiw\" doesn't belong here"), ("function f() view payable", "1: \"view\" and \"payable\""),
+        ("function f() returns ()", "1: \"returns\" needs"), ("function f(uint256 indexed x)", "1: only an event's"), ("function f(uint[0] x)", "1: an array's length"), ("function f(uint[18446744073709551616] x)", "1: an array's length"),
+        ("function f(uint[99999999] x)", "1: this array is too long"), ("function f(uint[9999][9999] x)", "1: this array is too long"), ("function f(())", "1: a tuple needs"), ("function f(tuple x)", "1: expected \"(\" after"),
+        ("event E(uint a,uint b)\nevent E(uint indexed a, uint indexed b, uint indexed c, uint indexed d)", "2: \"E\" has too many"), ("function f(é x)", "1: there's a character"), ("function f(uint x = 5)", "1: \"=\" doesn't belong"),
+        ("struct A { A[] a; }\nfunction f(A a)", "1: these types are nested too deeply"), ("struct A { uint a; }\nstruct A { uint b; }", "2: there are two structs"), ("struct A { }", "1: the struct \"A\" has nothing"), ("struct A { uint a", "1: expected \";\""), ("struct uint8 { uint a; }", "1: \"uint8\" can't be"),
+        ("\n\n// fine\nfunction f(mapping(address => uint) m)", "4: "), ("function f(uint256 x) returns uint256", "1: expected \"(\""), ("function function()", "1: \"function\" can't be"), ("function f(Shop. x", "1: "), ("function f(ufixed x)", "1: there's no type called"),
+    ]
+    for p in all { if !wrong(p.0).starts_with(p.1) { assert wrong(p.0) == p.1 } }
+    let why = try written("// nothing")
+    assert why == .Err(BadText { why: "there's nothing here", line: 1 }) && (try written("error A()\nerror B()")).is_err()
+}
+
+test "small freedoms" {
+    for s in ["function f(uint256)", "function f(uint)", " function  f ( uint  x ) ; ", "function f(uint256 from) public virtual override", "function\nf(\nuint256 memory\n)", "\u{feff}function f(uint x) // why", "function f(uint error)"] { assert line(s).signature() == "f(uint256)" }
+    assert line("function f(tuple(uint a, (bool, address payable) b)[3][] c)").signature() == "f((uint256,(bool,address))[3][])" && line("function $$f_1()").signature() == "$$f_1()"
+    assert line("function f(int a, bytes b, bytes32 c)").inputs[1].name == "b" && line("function f(int)").inputs[0].name.is_empty() && line("function f() payable").mutability == "payable"
+    assert (try written_all("")) == .Ok([]) && (try written_all("struct A { uint x; }")) == .Ok([])
+}
+
+test "deep and endless text is turned away" {
+    let open = "function f("
+    for _ in 0..5000u64 { open.push("(") }
+    assert wrong(open).contains("too deeply")
+    let lists = "function f(uint"
+    for _ in 0..5000u64 { lists.push("[]") }
+    assert wrong(lists).contains("too deeply")
+    // Each struct holds the one before it nine times over.
+    let bomb = "struct A0 { uint x; }\n"
+    for i in 1..11u64 { bomb.push("struct A$i {"); for k in 0..9u64 { bomb.push(" A${i - 1} x$k;") }; bomb.push(" }\n") }
+    bomb.push("function f(A10 x)")
+    assert wrong(bomb).contains("too many types")
+    let long = ""
+    for _ in 0..60000u64 { long.push("error A();") }
+    assert wrong(long) == "1: the text is too long"
+}
+
+const PIECES: [str; 48] = ["function", "event", "error", "struct", "constructor", "returns", "view", "payable", "indexed", "anonymous", "memory", "tuple", "receive", "fallback", "address", "uint256", "uint", "int8", "bytes4", "bytes", "string", "bool", "A", "B", "f", "x", "(", ")", "(", ")", "[", "]", "{", "}", ",", ";", ".", "3", "0", "99999999999999999999", "\n", "//", "/*", "*/", "é", "[]", "$$", "\u{0}"]
+
+/// A line that's nearly right.
+fn nearly(mut d: Dice) -> str {
+    let good = ["struct A { uint x ; B [ 2 ] y ; } struct B { address a ; }", "function f ( A memory x , ( bool , bytes4 ) [] y ) view returns ( uint256 a , string )", "event E ( address indexed a , string indexed b , A c )", "error N ( uint8 [ 3 ] [] x )", "constructor ( address a ) payable", "receive ( ) external payable"]
+    let out: Vec<str> = []
+    for _ in 0..1 + d.roll(3) {
+        for w in good[d.roll(good.len())].split(" ") {
+            match d.roll(14) {
+                0 => {},
+                1 => out.push(PIECES[d.roll(PIECES.len())].clone()),
+                2 => { out.push(w.clone()); out.push(PIECES[d.roll(PIECES.len())].clone()) },
+                _ => out.push(w.clone()),
+            }
+        }
+    }
+    std.text.join(out, if d.roll(4) == 0 { "" } else { " " })
+}
+
+test "text from anyone" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..40u64 {
+        let text = ""
+        if d.roll(2) == 0 { text = nearly(mut d) } else { for _ in 0..d.roll(30) { text.push(PIECES[d.roll(PIECES.len())]); if d.roll(3) != 0 { text.push(" ") } } }
+        let all: Option<Vec<Written>> = try written_all(text)
+        let .Some(read) = all else { continue }
+        for w in read {
+            // Whatever was understood can be used, and never traps.
+            let data: Vec<u8> = []
+            for _ in 0..d.roll(10) { for i in 0..32u64 { data.push(if i == 31 { (d.roll(9) * 32 % 256).to_u8() } else { 0 }) } }
+            let _ = (w.signature(), w.answer(data), w.data([of_u64(1)]), w.reason(data), w.search(ZERO_ADDRESS, [.Some(of_text("a"))]).topics.len())
+            let _ = w.read_log(Log { address: ZERO_ADDRESS, topics: [topic(w.signature()), Vec.filled(32, 0)], data })
+        }
+        // The binder takes the same text.
+        let _: Option<str> = try bind(text, "a", "b")
+        // And its JSON says the same thing.
+        let .Some(json) = (try abi_json(text)).ok() else { fail std.NotFound {} }
+        assert parsed(json).len() == read.len()
+    }
+}
+
+test "what's read can be written back" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..20u64 {
+        let k = any_kind(mut d, 3)
+        let w = line("function f(${k.name()} x) returns (${k.name()})")
+        assert w.name == "f" && w.inputs[0].kind == k && w.outputs[0].kind == k && w.signature() == "f(${k.name()})"
+    }
+}
+
+fn any_kind(mut d: Dice, depth: u64) -> Kind {
+    match d.roll(if depth == 0 { 7 } else { 10 }) {
+        0 => .Uint { bits: 8 * (1 + d.roll(32)) },
+        1 => .Int { bits: 8 * (1 + d.roll(32)) },
+        2 => .Address,
+        3 => .Bool,
+        4 => .Fixed { size: 1 + d.roll(32) },
+        5 => .Bytes,
+        6 => .Text,
+        7 => .List { of: [any_kind(mut d, depth - 1)] },
+        8 => .Array { of: [any_kind(mut d, depth - 1)], n: 1 + d.roll(4) },
+        _ => { let of: Vec<Kind> = []; for _ in 0..1 + d.roll(3) { of.push(any_kind(mut d, depth - 1)) }; .Tuple { of } },
+    }
+}
+
+test "the binder reads lines as well as JSON" {
+    let code = bind(SHOP, "shop", "shop.abi")?
+    for s in ["/// Made from shop.abi by Blood3.", "pub struct Order {\n    items: Vec<Item>,", "pub fn Contract.price(c: Contract) -> blood3.Read<uint.U256>", "pub fn Contract.sell(c: Contract, item: Item) -> blood3.Payable", "pub fn Contract.sold_search(c: Contract, who: Option<blood3.Address>, key: Option<Vec<u8>>)", "pub enum Reason {\n    Nope { code_: uint.U256, why: str },", "pub fn deploy(code: Vec<u8>, owner: blood3.Address, cap: uint.U256)"] { assert code.contains(s) }
+    assert code == bind(abi_json(SHOP)?, "shop", "shop.abi")?
+    assert why("function f(uint7 x)") == "a.json isn't JSON, and line 1 doesn't read as Solidity either: there's no type called \"uint7\". If it's a struct, write it out too. If it's an enum, use uint8. If it's a contract, use address"
+}

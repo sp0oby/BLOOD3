@@ -1,0 +1,73 @@
+namespace blood3.signer
+
+/// Every signature is made here, and nowhere else. The curve checks each one against the key before letting it out.
+/// It isn't public on purpose: a bare hash could be anything, a transaction that empties the account included.
+priv fn sign_digest(key: Key, digest: [u8]) -> blood3.curve.Signature fails { Error } {
+    let .Some(s) = blood3.curve.sign(digest, key.secret.expose_bytes(), key.public, key.blind.expose_bytes()) else { fail .Faulty }
+    if s.recovery > 1 { fail .Faulty }
+    s
+}
+
+/// The 65 bytes wallets give: r, s, and 27 or 28. `blood3.split_signature` takes them apart.
+priv fn joined(s: blood3.curve.Signature) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(s.r)
+    out.push_bytes(s.s)
+    out.push((27 + s.recovery).to_u8())
+    out
+}
+
+/// Sign a plain message, as `personal_sign` in a wallet does (EIP-191). It can't be mistaken for a transaction.
+pub fn sign_message(key: Key, text: str) -> Vec<u8> fails { Error } { joined(sign_digest(key, blood3.message_digest(text))?) }
+
+/// The same for bytes that aren't text, such as a hash a contract will check.
+pub fn sign_bytes(key: Key, bytes: [u8]) -> Vec<u8> fails { Error } {
+    let all = std.bytes.of_str("\u{19}Ethereum Signed Message:\n${bytes.len}")
+    all.push_bytes(bytes)
+    joined(sign_digest(key, std.crypto.keccak256(all))?)
+}
+
+/// Whether the form a wallet would show says all there is, in types that Solidity has. Names must be names, and no two
+/// alike, or the JSON hides one of them.
+priv fn is_plain(t: blood3.Typed) -> bool {
+    for i in 0..t.shapes.len() {
+        let s = t.shapes[i].clone()
+        if !is_name(s.name) || is_basic(s.name) || s.name == "EIP712Domain" { return false }
+        for j in 0..i { if t.shapes[j].name == s.name { return false } }
+        for k in 0..s.fields.len() {
+            if !is_name(s.fields[k].name) { return false }
+            for j in 0..k { if s.fields[j].name == s.fields[k].name { return false } }
+            let kind = s.fields[k].kind.clone()
+            let end = kind.len()
+            for at in 0..kind.len() { if kind.byte(at) == '[' { end = at; break } }
+            let inner = kind[0..end].clone()
+            let known = is_basic(inner)
+            for other in t.shapes { if other.name == inner { known = true } }
+            if !known { return false }
+        }
+    }
+    t.json() is .Some(_)
+}
+
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || s.byte(0) >= '0' && s.byte(0) <= '9' { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$') { return false }
+    }
+    true
+}
+
+/// A built-in type, spelled the one way EIP-712 takes: `uint256`, never `uint` or `uint08`.
+priv fn is_basic(s: str) -> bool {
+    if s == "address" || s == "bool" || s == "string" || s == "bytes" { return true }
+    for i in 1..33u64 { if s == "bytes$i" || s == "uint${i * 8}" || s == "int${i * 8}" { return true } }
+    false
+}
+
+/// Sign typed data (EIP-712). Look at what it says first: a token permit is as good as handing over the tokens.
+pub fn sign_typed(key: Key, data: blood3.Typed) -> Vec<u8> fails { Error } {
+    if data.domain.chain_id == 0 || !is_plain(data) { fail .BadTypedData }
+    let .Some(digest) = data.digest() else { fail .BadTypedData }
+    joined(sign_digest(key, digest)?)
+}

@@ -1,0 +1,235 @@
+namespace blood3.node
+
+// Trying a transaction, getting one ready for someone else to sign, and passing on a signed one.
+// There are no keys here.
+
+fn order(w: blood3.Write, from: blood3.Address) -> str fails { Trouble } {
+    let .Some(data) = w.data else { fail .BadArguments }
+    let to = if w.creates { "" } else { ",\"to\":\"${w.to.lower()}\"" }
+    let gas = if w.gas is .Some(g) { ",\"gas\":\"${number(g)}\"" } else { "" }
+    "{\"from\":\"${from.lower()}\"$to,\"data\":\"${blood3.hex(data)}\",\"value\":\"${blood3.quantity(w.value)}\"$gas}"
+}
+
+/// Try a transaction without sending it. Returns what the function returns. If the contract would refuse,
+/// it fails with `Refused`, and the generated `reason(data)` says why.
+pub fn Node.simulate(mut n: Node, w: blood3.Write, from: blood3.Address, block: Option<u64> = .None) -> Vec<u8> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let form = order(w, from)?
+    bytes_in(n.ask_raw("eth_call", "[$form,${tag(block)}]")?)?
+}
+
+/// How much gas a transaction would use right now.
+pub fn Node.gas(mut n: Node, w: blood3.Write, from: blood3.Address) -> u64 needs { Wire, std.sys.Clock } fails { Trouble } {
+    let form = order(w, from)?
+    let used = small(number_in(n.ask_raw("eth_estimateGas", "[$form]")?)?)
+    if used < 21_000 { fail .Odd { what: "no transaction is that cheap" } }
+    used
+}
+
+/// What gas costs, in wei.
+@derive(Copy, Eq, Show)
+pub struct Fees {
+    /// What the newest block charged.
+    base: uint.U256,
+    /// For the block's builder, on top.
+    tip: uint.U256,
+    /// The most to pay in all: twice the base, so it stays good for a few busy blocks, and the tip.
+    most: uint.U256,
+}
+
+/// What to offer for gas at the moment.
+pub fn Node.fees(mut n: Node) -> Fees needs { Wire, std.sys.Clock } fails { Trouble } {
+    let newest = n.newest()?
+    let price = number_in(n.ask_raw("eth_gasPrice", "[]")?)?
+    let base = newest.base_fee ?? price
+    // Not every RPC suggests a tip. The gas price has one in it.
+    let tip = number_in(n.ask_raw("eth_maxPriorityFeePerGas", "[]")?) catch { Trouble.Denied { .. } | Trouble.Odd { .. } => price.saturating_sub(base), _ => ? }
+    Fees { base, tip, most: base.saturating_add(base).saturating_add(tip) }
+}
+
+/// About what the network will charge for a transaction, in wei, on top of any coins it carries. Rollups add
+/// a charge for the main chain that this doesn't know about.
+pub fn Node.fee(mut n: Node, w: blood3.Write, from: blood3.Address) -> uint.U256 needs { Wire, std.sys.Clock } fails { Trouble } {
+    let used = n.gas(w, from)?
+    let f = n.fees()?
+    f.base.saturating_add(f.tip).saturating_mul(uint.U256.from_u64(used))
+}
+
+/// A transaction with everything filled in except the signature (EIP-1559).
+@derive(Eq, Show)
+pub struct Unsigned {
+    chain_id: u64,
+    nonce: u64,
+    from: blood3.Address,
+    /// `None` makes a contract.
+    to: Option<blood3.Address>,
+    value: uint.U256,
+    data: Vec<u8>,
+    gas: u64,
+    max_fee: uint.U256,
+    tip: uint.U256,
+}
+
+/// Fill in a transaction for `from` to sign somewhere else. It's tried first, so one that would fail isn't
+/// made, and so is the account's balance. `Write.gas` and `Write.fees` win over what the RPC says, and `nonce` over the account's next one.
+pub fn Node.prepare(mut n: Node, w: blood3.Write, from: blood3.Address, nonce: Option<u64> = .None) -> Unsigned needs { Wire, std.sys.Clock } fails { Trouble } {
+    if w.answers { if w.said_no(n.simulate(w, from)?) { fail .Refused { data: [] } } }
+    let used = n.gas(w, from)?
+    // A little room, because the chain can change before this is in a block. What isn't used isn't paid for.
+    let gas = w.gas ?? (if used == 21_000 { used } else { used + used / 4 })
+    let next = if nonce is .Some(x) { x } else { n.nonce(from)? }
+    let (most, tip) = if w.max_fee is .Some(m) { (m, w.tip ?? uint.U256.ZERO) } else {
+        let f = n.fees()?
+        let t = w.tip ?? f.tip
+        if w.tip is .None && t.gt(n.settings.dearest_tip) { fail .TooDear { asked: t } }
+        let m = f.base.saturating_add(f.base).saturating_add(t)
+        if m.gt(n.settings.dearest) { fail .TooDear { asked: m } }
+        (m, t)
+    }
+    if tip.gt(most) { fail .BadArguments }
+    if n.balance(from)?.lt(most.saturating_mul(uint.U256.from_u64(gas)).saturating_add(w.value)) { fail .NotEnough }
+    Unsigned { chain_id: n.chain.id, nonce: next, from, to: if w.creates { .None } else { .Some(w.to) }, value: w.value, data: w.data.clone() ?? [], gas, max_fee: most, tip }
+}
+
+// RLP, the encoding transactions use.
+
+fn put_size(mut out: Vec<u8>, n: u64, base: u8) {
+    if n < 56 { out.push(base + n.to_u8()); return }
+    let size = short_bytes(uint.U256.from_u64(n))
+    out.push(base + 55 + size.len().to_u8())
+    out.push_bytes(size)
+}
+
+fn put_bytes(mut out: Vec<u8>, b: [u8]) {
+    if b.len() == 1 && b[0] < 0x80 { out.push(b[0]); return }
+    put_size(mut out, b.len(), 0x80)
+    out.push_bytes(b)
+}
+
+/// A number without leading zeros. Zero is no bytes at all.
+fn short_bytes(x: uint.U256) -> Vec<u8> { let all = x.to_be_bytes(); all[32 - x.byte_len()..32].to_vec() }
+
+fn put_number(mut out: Vec<u8>, x: uint.U256) { put_bytes(mut out, short_bytes(x)) }
+
+fn Unsigned.fields(u: Unsigned) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_number(mut out, uint.U256.from_u64(u.chain_id))
+    put_number(mut out, uint.U256.from_u64(u.nonce))
+    put_number(mut out, u.tip)
+    put_number(mut out, u.max_fee)
+    put_number(mut out, uint.U256.from_u64(u.gas))
+    if u.to is .Some(a) { put_bytes(mut out, a.bytes) } else { put_bytes(mut out, []) }
+    put_number(mut out, u.value)
+    put_bytes(mut out, u.data)
+    // No access list.
+    out.push(0xc0)
+    out
+}
+
+fn sealed(fields: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [0x02]
+    put_size(mut out, fields.len(), 0xc0)
+    out.push_bytes(fields)
+    out
+}
+
+/// The bytes to sign: `0x02` and the fields, as EIP-1559 lays them out.
+pub fn Unsigned.bytes(u: Unsigned) -> Vec<u8> { sealed(u.fields()) }
+
+/// The hash to sign.
+pub fn Unsigned.digest(u: Unsigned) -> Vec<u8> { std.crypto.keccak256(u.bytes()).to_vec() }
+
+/// The same as JSON, in the form `eth_signTransaction` and most signers take.
+pub fn Unsigned.json(u: Unsigned) -> str {
+    let to = if u.to is .Some(a) { "\"to\":\"${a.text()}\"," } else { "" }
+    "{\"type\":\"0x2\",\"chainId\":\"${number(u.chain_id)}\",\"nonce\":\"${number(u.nonce)}\",\"from\":\"${u.from.text()}\",$to\"value\":\"${blood3.quantity(u.value)}\",\"data\":\"${blood3.hex(u.data)}\",\"gas\":\"${number(u.gas)}\",\"maxFeePerGas\":\"${blood3.quantity(u.max_fee)}\",\"maxPriorityFeePerGas\":\"${blood3.quantity(u.tip)}\",\"accessList\":[]}"
+}
+
+/// Put a signature from elsewhere on it, ready for `send_raw`. `None` unless it's `from`'s signature of
+/// exactly this.
+pub fn Unsigned.signed(u: Unsigned, signature: [u8]) -> Option<Vec<u8>> {
+    if signer(u.digest(), signature) != .Some(u.from) { return .None }
+    let out = u.fields()
+    put_number(mut out, uint.U256.from_u64(signature[64].to_u64() - 27))
+    for at in [0u64, 32u64] { let x: Option<uint.U256> = try uint.U256.from_be_slice(signature[at..at + 32]); put_number(mut out, x ?? uint.U256.ZERO) }
+    .Some(sealed(out))
+}
+
+/// Where an RLP item's contents start and end, if it all fits in `b`.
+fn item_at(b: [u8], at: u64) -> Option<(u64, u64)> {
+    if at >= b.len() { return .None }
+    let k = b[at].to_u64()
+    if k < 0x80 { return .Some((at, at + 1)) }
+    let short = if k < 0xc0 { k - 0x80 } else { k - 0xc0 }
+    let from = at + 1
+    let size = short
+    if short > 55 {
+        let more = short - 55
+        if more > 4 || b.len() - from < more { return .None }
+        size = 0
+        for i in 0..more { size = size * 256 + b[from + i].to_u64() }
+        from += more
+    }
+    if b.len() - from < size { return .None }
+    .Some((from, from + size))
+}
+
+fn number_of(b: [u8]) -> Option<u64> { if b.len() > 8 { return .None }; let n: u64 = 0; for x in b { n = (n << 8) | x.to_u64() }; .Some(n) }
+
+/// The network a signed transaction is for. `None` if it isn't a signed transaction, and zero if it's an old
+/// kind that works on every network.
+fn network_of(raw: Vec<u8>) -> Option<u64> {
+    if raw.len() < 2 { return .None }
+    let typed = raw[0] < 0x80
+    let at: u64 = if typed { 1 } else { 0 }
+    if raw[at] < 0xc0 { return .None }
+    let .Some(list) = item_at(raw, at) else { return .None }
+    if list.1 != raw.len() { return .None }
+    let items: Vec<(u64, u64)> = []
+    let next = list.0
+    while next < list.1 { let .Some(i) = item_at(raw, next) else { return .None }; items.push(i); next = i.1 }
+    // How many fields each kind has once it's signed. Blobs travel differently, and aren't handled here.
+    let fields: u64 = if !typed { 9 } else { match raw[0] { 1 => 11, 2 => 12, 4 => 13, _ => return .None } }
+    if items.len() != fields { return .None }
+    let .Some(x) = number_of(raw[items[if typed { 0 } else { 6 }].0..items[if typed { 0 } else { 6 }].1]) else { return .None }
+    if typed { return .Some(x) }
+    if x >= 35 { .Some((x - 35) / 2) } else if x == 27 || x == 28 { .Some(0) } else { .None }
+}
+
+/// Pass on a transaction that's already signed. Returns its hash, worked out here. Sending the same one twice
+/// does no harm. Old transactions that work on every network are refused, and so are ones with blobs.
+pub fn Node.send_raw(mut n: Node, raw: Vec<u8>) -> str needs { Wire, std.sys.Clock } fails { Trouble } {
+    let net = network_of(raw) ?? fail .BadArguments
+    if net != n.chain.id { fail .WrongChain { said: net } }
+    let hash = blood3.hex(std.crypto.keccak256(raw))
+    let trouble: Trouble = .NotYet
+    let ok = try { let _ = n.ask_raw("eth_sendRawTransaction", "[\"${blood3.hex(raw)}\"]")?; true } catch { e => { trouble = e; false } }
+    if ok { return hash }
+    // An attempt that seemed to fail may have arrived, and then the next one is refused as a repeat.
+    let known: Option<Option<Transaction>> = try n.transaction(hash)
+    if known is .Some(t) { if t is .Some(_) { return hash } }
+    fail trouble
+}
+
+/// Wait until a transaction is in a block, with `confirmations` counting that one. It fails with `NotYet` when
+/// the time is up, and with `FailedOnChain` if the transaction didn't work.
+pub fn Node.wait_for(mut n: Node, hash: str, timeout_ms: u64 = 120_000, confirmations: u64 = 1) -> Receipt needs { Wire, std.sys.Clock } fails { Trouble } {
+    if !is_hash(hash) { fail .BadArguments }
+    let start = now_ms()
+    loop {
+        let trouble: Trouble = .NotYet
+        let found: Option<Receipt> = try { n.settled(hash, confirmations)? } catch { Trouble.Unreachable { why, slow } => { trouble = .Unreachable { why, slow }; .None }, _ => ? }
+        if found is .Some(r) { if r.ok { return r.clone() }; fail .FailedOnChain { receipt: r.clone() } }
+        if minus(now_ms(), start) + n.settings.look_every_ms >= timeout_ms { fail trouble }
+        pause(std.num.max(n.settings.look_every_ms, 1))
+    }
+}
+
+fn Node.settled(mut n: Node, hash: str, confirmations: u64) -> Option<Receipt> needs { Wire, std.sys.Clock } fails { Trouble } {
+    if confirmations > 1 {
+        // Count first, so the receipt is at least as fresh as the count.
+        let head = n.block_number()?
+        let .Some(r) = n.receipt(hash)? else { return .None }
+        return if r.block <= head && head - r.block + 1 >= confirmations { .Some(r) } else { .None }
+    }
+    n.receipt(hash)?
+}

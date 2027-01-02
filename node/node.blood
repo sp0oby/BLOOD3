@@ -1,0 +1,384 @@
+namespace blood3.node
+
+/// Limits on what one question may cost. The defaults suit most RPCs.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    /// For one attempt at one RPC.
+    timeout_ms: u64 = 15_000,
+    /// How many times to go through all the RPCs before giving up.
+    rounds: u64 = 3,
+    /// The longest wait between rounds. They start at a quarter of a second and double.
+    longest_wait_ms: u64 = 8_000,
+    /// For a whole question, however many attempts it takes.
+    patience_ms: u64 = 60_000,
+    /// The biggest answer to accept, in bytes.
+    most_bytes: u64 = 16_777_216,
+    /// How many questions go out in one request.
+    batch: u64 = 50,
+    /// Between looks, while waiting for a transaction.
+    look_every_ms: u64 = 1_000,
+    /// The most wei per gas `prepare` will believe an RPC about. Set your own with `Write.fees`.
+    dearest: uint.U256 = uint.U256 { limbs: [10_000_000_000_000, 0, 0, 0] },
+    /// The same for the tip alone, which is always paid in full: 100 gwei. Raise it for a chain where tips run higher.
+    dearest_tip: uint.U256 = uint.U256 { limbs: [100_000_000_000, 0, 0, 0] },
+}
+
+/// Why a question has no answer.
+@derive(Eq, Show)
+pub enum Trouble {
+    /// None of the RPCs answered properly. `slow` if the last one ran out of time.
+    Unreachable { why: str, slow: bool },
+    /// The RPCs that answered are for another network. `said` is the last one's.
+    WrongChain { said: u64 },
+    /// The contract refused. Give `data` to the generated `reason` function.
+    Refused { data: Vec<u8> },
+    /// Not enough coins for the value and the fee.
+    NotEnough,
+    /// The RPC said no, in its own words.
+    Denied { code: i64, message: str },
+    /// The answer was bigger than `Settings.most_bytes`.
+    TooBig,
+    /// The answer makes no sense for the question.
+    Odd { what: str },
+    /// Nothing at that address, or something other than the contract you expect.
+    WrongContract,
+    /// An argument doesn't fit its Solidity type.
+    BadArguments,
+    /// The network fee is above `Settings.dearest`.
+    TooDear { asked: uint.U256 },
+    /// The chain changed below `block`, deeper than the confirmations you asked for.
+    Reorganised { block: u64 },
+    /// The transaction isn't in a block yet. It still may be later.
+    NotYet,
+    /// The transaction is in a block, and failed.
+    FailedOnChain { receipt: Receipt },
+}
+
+/// The same in words, for a log or a terminal.
+pub fn Trouble.words(t: Trouble) -> str {
+    match t {
+        .Unreachable { why, .. } => "No RPC answered: $why.",
+        .WrongChain { said } => "The RPC is for another network. It says $said.",
+        .Refused { data } => if blood3.refusal_text(data) is .Some(words) { "The contract said: ${plain(words)}" } else if panic_code(data) is .Some(n) { "The contract panicked with code $n." } else { "The contract refused." },
+        .NotEnough => "Not enough coins for the value and the fee.",
+        .Denied { code, message } => "The RPC said no ($code): $message",
+        .TooBig => "The answer was too big.",
+        .Odd { what } => "The RPC's answer makes no sense: $what.",
+        .WrongContract => "That isn't the contract this expects.",
+        .BadArguments => "One of the values is out of range.",
+        .TooDear { asked } => "The network fee is above your limit: $asked wei per gas.",
+        .Reorganised { block } => "The chain changed below block $block.",
+        .NotYet => "The transaction isn't in a block yet.",
+        .FailedOnChain { receipt } => "The transaction failed in block ${receipt.block}.",
+    }
+}
+
+/// The code in Solidity's `Panic(uint256)`, such as 17 for a sum that doesn't fit.
+pub fn panic_code(data: Vec<u8>) -> Option<u64> {
+    if data.len() != 36 || data[0..4] != blood3.selector("Panic(uint256)") { return .None }
+    let n: Option<u64> = try { blood3.as_u64(blood3.decode([.Uint { bits: 256 }], data[4..36])?[0])? }
+    n
+}
+
+/// A chain to ask things. Every call waits for its answer. Keep it between calls: it remembers which RPC
+/// works and how many blocks it will search at once.
+pub struct Node {
+    chain: blood3.Chain,
+    settings: Settings,
+    /// Which RPC is in use.
+    at: u64,
+    /// For each RPC: whether it has shown that it's on this chain.
+    checked: Vec<Option<bool>>,
+    width: u64,
+    widest: u64,
+}
+
+pub fn Node.new(chain: blood3.Chain, settings: Settings = Settings {}) -> Node {
+    Node { chain: chain.clone(), settings, at: 0, checked: Vec.filled(chain.rpcs().len(), Option<bool>.None), width: 1 << 40, widest: 1 << 40 }
+}
+
+struct Want { method: str, params: str }
+enum Said { Yes { v: std.json.Value }, No { error: std.json.Value } }
+enum Snag { Slow, TooBig, Busy { why: str, wait: u64 } }
+
+fn want(method: str, params: str) -> Want { Want { method: method.clone(), params: params.clone() } }
+
+/// Text from a stranger, made safe for a terminal: plain letters only, and not too much of it.
+fn plain(s: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(s.len(), 300) { let b = s.byte(i); if b < 32 || b > 126 { out.push("?") } else { out.push_byte(b) } }
+    out
+}
+
+fn word_at(v: std.json.Value, key: str) -> str { let f = v.get_view(key); if f is .Some(x) { return x.as_str() ?? "" }; "" }
+
+fn code_of(error: std.json.Value) -> i64 { let c = error.get_view("code"); if c is .Some(x) { return x.as_i64() ?? 0 }; 0 }
+
+fn mentions(error: std.json.Value, words: Vec<str>) -> bool {
+    let message = std.text.ascii_lower_str(word_at(error, "message"))
+    for w in words { if message.contains(w) { return true } }
+    false
+}
+
+/// Whether to ask someone else. These are the page's rules, except that a search which finds too much isn't
+/// an outage: some RPCs use the "slow down" code for it, and asking for less is the cure.
+fn is_busy(error: std.json.Value, searching: bool, status: u64) -> bool {
+    let limit = mentions(error, ["rate limit", "too many requests"])
+    if searching && !limit && code_of(error) != 429 && status != 429 { return false }
+    if blood3.outage(error) { return true }
+    let refused = !word_at(error, "data").is_empty() || mentions(error, ["revert"])
+    !refused && (status == 429 || status >= 500)
+}
+
+fn trouble_of(error: std.json.Value) -> Trouble {
+    let data = blood3.unhex(word_at(error, "data")) ?? []
+    if data.len() >= 4 || mentions(error, ["revert"]) { return .Refused { data } }
+    if mentions(error, ["insufficient funds"]) { return .NotEnough }
+    .Denied { code: code_of(error), message: plain(word_at(error, "message")) }
+}
+
+fn said_in(one: std.json.Value) -> Option<Said> {
+    let bad = one.get_view("error")
+    if bad is .Some(e) { if e.is_object() { return .Some(.No { error: e.to_owned() }) }; if !e.is_null() { return .None } }
+    let good = one.get_view("result")
+    if good is .Some(v) { return .Some(.Yes { v: v.to_owned() }) }
+    .None
+}
+
+fn id_of(one: std.json.Value) -> Option<u64> { let n = one.get_view("id"); if n is .Some(x) { return x.as_u64() }; .None }
+
+/// Put the answers in the order of the questions. `None` unless each has exactly one.
+fn sorted_answers(v: std.json.Value, n: u64) -> Option<Vec<Said>> {
+    let found: Vec<Option<Said>> = []
+    for _ in 0..n { found.push(.None) }
+    if !v.is_array() || v.len() != n { return .None }
+    for i in 0..n {
+        let one = v.at_view(i)
+        let .Some(x) = one else { return .None }
+        let .Some(id) = id_of(x) else { return .None }
+        if id == 0 || id > n || found[id - 1] is .Some(_) { return .None }
+        let .Some(s) = said_in(x) else { return .None }
+        found[id - 1] = .Some(move s)
+    }
+    let out: Vec<Said> = []
+    for f in move found { if f is .Some(s) { out.push(s.clone()) } }
+    .Some(out)
+}
+
+fn form_of(wants: Vec<Want>, batched: bool) -> str {
+    let all: Vec<str> = []
+    for i in 0..wants.len() { all.push("{\"jsonrpc\":\"2.0\",\"id\":${i + 1},\"method\":\"${wants[i].method}\",\"params\":${wants[i].params}}") }
+    if batched { "[${std.text.join(all, ",")}]" } else { all[0].clone() }
+}
+
+/// One attempt at one RPC.
+fn try_once(url: str, wants: Vec<Want>, s: Settings, timeout_ms: u64, searching: bool) -> Vec<Said> needs { Wire } fails { Snag } {
+    let batched = wants.len() > 1
+    let reply = Wire.post(url, form_of(wants, batched), timeout_ms, s.most_bytes) catch {
+        Fault.Slow => fail .Slow,
+        Fault.TooBig => fail .TooBig,
+        Fault.Down { why } => fail .Busy { why, wait: 0 },
+    }
+    if reply.body.len() > s.most_bytes { fail .TooBig }
+    let wait = reply.wait
+    let why = if reply.status == 429 { "it says to slow down" } else if reply.status >= 400 { "it answered with status ${reply.status}" } else { "its answer isn't JSON-RPC" }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(reply.body)
+    let .Some(v) = parsed else { fail .Busy { why, wait } }
+    let out: Vec<Said> = []
+    if v.is_array() {
+        if !batched { fail .Busy { why, wait } }
+        out = sorted_answers(v, wants.len()) ?? fail .Busy { why, wait }
+    } else {
+        let .Some(one) = said_in(v) else { fail .Busy { why, wait } }
+        // One error can stand for a whole request, and then it may have no id.
+        let lone = one is .No { .. } && id_of(v) is .None
+        if !lone && !batched && id_of(v) != .Some(1) { fail .Busy { why: "it answered another question", wait } }
+        if batched && one is .Yes { .. } { fail .Busy { why, wait } }
+        out.push(move one)
+    }
+    for a in out { if a is .No { error } { if is_busy(error, searching, reply.status) { fail .Busy { why: if mentions(error, ["rate limit", "too many requests"]) { "it says to slow down" } else { why.clone() }, wait } } } }
+    out
+}
+
+fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+fn pause(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(std.num.min(ms, 1 << 40).to_i64())) }
+
+/// Make sure the RPC in use is on this chain, the first time it's used.
+fn Node.prove(mut n: Node, url: str, timeout_ms: u64, mut said: u64) -> bool needs { Wire } fails { Snag } {
+    if n.checked[n.at] is .Some(known) { return known }
+    let all = try_once(url, [want("eth_chainId", "[]")], n.settings, timeout_ms, false)?
+    let id: Option<uint.U256> = .None
+    if all[0] is .Yes { v } { id = blood3.parse_quantity(v.as_str() ?? "") }
+    let .Some(x) = id else { fail .Busy { why: "it won't say which network it's on", wait: 0 } }
+    said = x.to_u64_saturating()
+    let good = x == uint.U256.from_u64(n.chain.id)
+    n.checked[n.at] = .Some(good)
+    good
+}
+
+/// Ask until an RPC answers. On an outage everything moves to the next one and stays there. After a whole
+/// round of them it waits, longer each time.
+fn Node.ask(mut n: Node, wants: Vec<Want>, searching: bool = false) -> Vec<Said> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let all = n.chain.rpcs()
+    let start = now_ms()
+    let why = "there was no time to ask"
+    let slow = false
+    let big = false
+    for round in 0..std.num.max(n.settings.rounds, 1) {
+        let wrong: u64 = 0
+        let said: u64 = 0
+        let wait: u64 = 0
+        for _ in 0..all.len() {
+            let left = minus(n.settings.patience_ms, minus(now_ms(), start))
+            if left == 0 { fail .Unreachable { why, slow: true } }
+            let ms = std.num.min(n.settings.timeout_ms, left)
+            big = false
+            try {
+                if n.prove(all[n.at], ms, mut said)? { return try_once(all[n.at], wants, n.settings, ms, searching)? }
+                wrong += 1
+            } catch {
+                Snag.Slow => { why = "it took too long"; slow = true },
+                // A search can ask for less. Anything else should never be this big, so ask someone else.
+                Snag.TooBig => { if searching { fail .TooBig }; big = true; why = "its answer was too big"; slow = false },
+                Snag.Busy { why: w, wait: s } => { why = w; slow = false; wait = std.num.max(wait, std.num.min(s, 3600) * 1000) },
+            }
+            n.at = (n.at + 1) % all.len()
+        }
+        if wrong == all.len() { fail .WrongChain { said } }
+        if big { fail .TooBig }
+        // A search that ran out of time should ask for less, not the same again.
+        if searching && slow { break }
+        if round + 1 >= n.settings.rounds { break }
+        let next = std.num.min(std.num.max(250 << std.num.min(round, 20), wait), n.settings.longest_wait_ms)
+        if minus(now_ms(), start) + next >= n.settings.patience_ms { break }
+        pause(next)
+    }
+    fail .Unreachable { why, slow }
+}
+
+/// Every answer, in order, split into requests of a size RPCs take.
+fn Node.ask_many(mut n: Node, wants: Vec<Want>) -> Vec<Said> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let out: Vec<Said> = []
+    let size = std.num.clamp(n.settings.batch, 1, 1000)
+    let from: u64 = 0
+    while from < wants.len() {
+        let to = std.num.min(wants.len(), from + size)
+        let part = wants.slice(from, to)
+        let got = n.ask(part)?
+        if got.len() == part.len() { for g in got { out.push(g.clone()) } } else {
+            // It refused the lot. Some RPCs don't take several questions at once.
+            for w in part { out.push(n.ask([w.clone()])?[0].clone()) }
+        }
+        from = to
+    }
+    out
+}
+
+fn value_of(s: Said) -> std.json.Value fails { Trouble } { match s { .Yes { v } => v.clone(), .No { error } => fail trouble_of(error) } }
+
+/// Ask the RPC anything. `params` is a JSON list. It may be asked more than once, so don't use this for
+/// methods that do something every time.
+pub fn Node.ask_raw(mut n: Node, method: str, params: str) -> std.json.Value needs { Wire, std.sys.Clock } fails { Trouble } {
+    for i in 0..method.len() { let b = method.byte(i); if b < 48 || b > 122 || b == '\\' { fail .BadArguments } }
+    value_of(n.ask([want(method, params)])?[0])?
+}
+
+fn number_in(v: std.json.Value) -> uint.U256 fails { Trouble } { blood3.parse_quantity(v.as_str() ?? "") ?? fail .Odd { what: "expected a number" } }
+
+/// No chain gets near 2^48 blocks, and the sums here have to stay in range.
+fn small(x: uint.U256) -> u64 { std.num.min(x.to_u64_saturating(), 1 << 48) }
+
+fn bytes_in(v: std.json.Value) -> Vec<u8> fails { Trouble } { blood3.unhex(v.as_str() ?? "") ?? fail .Odd { what: "expected bytes" } }
+
+fn tag(block: Option<u64>) -> str { if block is .Some(n) { "\"${number(n)}\"" } else { "\"latest\"" } }
+
+fn number(n: u64) -> str { blood3.quantity(uint.U256.from_u64(n)) }
+
+fn question<T>(r: blood3.Read<T>, block: Option<u64>) -> Want fails { Trouble } {
+    let .Some(data) = r.data else { fail .BadArguments }
+    want("eth_call", "[{\"to\":\"${r.to.lower()}\",\"data\":\"${blood3.hex(data)}\"},${tag(block)}]")
+}
+
+fn read_answer<T>(r: blood3.Read<T>, s: Said) -> T fails { Trouble } {
+    let bytes = bytes_in(value_of(s)?)?
+    let read = r.answer
+    let got = read(move bytes)
+    got ?? fail .WrongContract
+}
+
+/// What the contract says now, or said at `block`. Old blocks need an archive RPC.
+pub fn Node.get<T>(mut n: Node, read: blood3.Read<T>, block: Option<u64> = .None) -> T needs { Wire, std.sys.Clock } fails { Trouble } {
+    let q = question(read, block)?
+    read_answer(read, n.ask([move q])?[0])?
+}
+
+/// Many reads of one kind, in as few requests as possible. Pass `block` if they have to agree with each
+/// other. It fails if any of them does.
+pub fn Node.get_all<T>(mut n: Node, reads: Vec<blood3.Read<T>>, block: Option<u64> = .None) -> Vec<T> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let wants: Vec<Want> = []
+    for r in reads { wants.push(question(r, block)?) }
+    let said = n.ask_many(wants)?
+    let out: Vec<T> = []
+    for i in 0..reads.len() { out.push(read_answer(reads[i], said[i])?) }
+    out
+}
+
+/// Reads of different kinds that travel together.
+pub struct Batch { wants: Vec<Want>, block: Option<u64>, bad: bool }
+
+/// A place in a batch. Give it to `Answers.of`.
+pub struct Ticket<T> { at: u64, read: fn(move Vec<u8>) -> Option<T> }
+
+pub struct Answers { said: Vec<Said> }
+
+/// Start a batch. Pass `block` if the answers have to agree with each other.
+pub fn batch(block: Option<u64> = .None) -> Batch { Batch { wants: [], block, bad: false } }
+
+pub fn Batch.add<T>(mut b: Batch, read: blood3.Read<T>) -> Ticket<T> {
+    let q: Option<Want> = try question(read, b.block)
+    if q is .Some(w) { b.wants.push(w.clone()) } else { b.bad = true }
+    Ticket { at: minus(b.wants.len(), 1), read: read.answer }
+}
+
+/// Send a batch.
+pub fn Node.send_batch(mut n: Node, b: Batch) -> Answers needs { Wire, std.sys.Clock } fails { Trouble } {
+    if b.bad { fail .BadArguments }
+    Answers { said: n.ask_many(b.wants)? }
+}
+
+/// One answer. Each can fail by itself.
+pub fn Answers.of<T>(a: Answers, t: Ticket<T>) -> T fails { Trouble } {
+    if t.at >= a.said.len() { fail .BadArguments }
+    let bytes = bytes_in(value_of(a.said[t.at])?)?
+    let read = t.read
+    let got = read(move bytes)
+    got ?? fail .WrongContract
+}
+
+/// How much of the chain's coin an address holds, in wei.
+pub fn Node.balance(mut n: Node, of: blood3.Address, block: Option<u64> = .None) -> uint.U256 needs { Wire, std.sys.Clock } fails { Trouble } {
+    number_in(n.ask_raw("eth_getBalance", "[\"${of.lower()}\",${tag(block)}]")?)?
+}
+
+/// The code at an address. Empty for an ordinary account.
+pub fn Node.code(mut n: Node, at: blood3.Address, block: Option<u64> = .None) -> Vec<u8> needs { Wire, std.sys.Clock } fails { Trouble } {
+    bytes_in(n.ask_raw("eth_getCode", "[\"${at.lower()}\",${tag(block)}]")?)?
+}
+
+/// The 32 bytes in one of a contract's storage slots.
+pub fn Node.slot(mut n: Node, at: blood3.Address, slot: uint.U256, block: Option<u64> = .None) -> Vec<u8> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let out = bytes_in(n.ask_raw("eth_getStorageAt", "[\"${at.lower()}\",\"${blood3.quantity(slot)}\",${tag(block)}]")?)?
+    if out.len() != 32 { fail .Odd { what: "a slot has 32 bytes" } }
+    out
+}
+
+/// The newest block's number.
+pub fn Node.block_number(mut n: Node) -> u64 needs { Wire, std.sys.Clock } fails { Trouble } { small(number_in(n.ask_raw("eth_blockNumber", "[]")?)?) }
+
+/// How many transactions an account has sent, counting ones still waiting. It's the next one's nonce.
+pub fn Node.nonce(mut n: Node, of: blood3.Address) -> u64 needs { Wire, std.sys.Clock } fails { Trouble } {
+    small(number_in(n.ask_raw("eth_getTransactionCount", "[\"${of.lower()}\",\"pending\"]")?)?)
+}

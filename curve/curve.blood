@@ -1,0 +1,84 @@
+namespace blood3.curve
+
+// What anyone may use. Hashes, keys and halves of signatures go in and out as bytes, highest first. Anything that
+// isn't the right length or isn't in range gives `None` or `false`. Nothing here stops the program.
+
+/// The public key that made a signature: 64 bytes, x then y. `digest` is the 32-byte hash that was signed.
+/// `recovery` is 0 or 1, which is v - 27. (2 and 3 exist too, but Ethereum has no use for them.)
+/// Every signature has a twin with a high `s`. Ethereum's transactions refuse it, and so does this unless you allow it.
+pub fn recover(digest: [u8], r: [u8], s: [u8], recovery: u64, high_s: bool = false) -> Option<[u8; 64]> {
+    if digest.len != 32 || recovery > 3 { return .None }
+    let .Some(half) = read_halves(r, s, high_s) else { return .None }
+    let x = half.r
+    if recovery > 1 {
+        let (more, over) = plus(x, N)
+        if over == 1 { return .None }
+        x = more
+    }
+    let .Some(point) = lift(x, recovery & 1) else { return .None }
+    let flip = sc_inverse(half.r)
+    let sum = infinity()
+    times_both(sc_mul(sc_sub(ZERO, sc_settle(read32(digest))), flip), sc_mul(half.s, flip), point, mut sum)
+    let .Some(key) = flat(sum) else { return .None }
+    .Some(pack(key))
+}
+
+/// Whether the holder of `public` (64 bytes, x then y) signed `digest`. High `s` is refused unless you allow it.
+pub fn verify(digest: [u8], r: [u8], s: [u8], public: [u8], high_s: bool = false) -> bool {
+    if digest.len != 32 { return false }
+    let .Some(half) = read_halves(r, s, high_s) else { return false }
+    let .Some(key) = unpack(public) else { return false }
+    let flip = sc_inverse(half.s)
+    let sum = infinity()
+    times_both(sc_mul(sc_settle(read32(digest)), flip), sc_mul(half.r, flip), key, mut sum)
+    let .Some(at) = flat(sum) else { return false }
+    sc_settle(at.x).v == half.r.v
+}
+
+/// Whether these 64 bytes are a point on the curve. Everything else here checks it too.
+pub fn is_public_key(public: [u8]) -> bool { unpack(public) is .Some(_) }
+
+/// The Ethereum address of a public key: the last 20 bytes of its hash. `None` if it isn't a real key.
+pub fn address_of(public: [u8]) -> Option<[u8; 20]> {
+    if !is_public_key(public) { return .None }
+    let hash = std.crypto.keccak256(public)
+    let out: [u8; 20] = [0; 20]
+    for i in 0..20u64 { out[i] = hash[i + 12] }
+    .Some(out)
+}
+
+/// Who signed: `recover` and `address_of` in one.
+pub fn signer_of(digest: [u8], r: [u8], s: [u8], recovery: u64, high_s: bool = false) -> Option<[u8; 20]> {
+    let .Some(key) = recover(digest, r, s, recovery, high_s) else { return .None }
+    address_of(key)
+}
+
+priv struct Halves { priv r: Limbs, priv s: Limbs }
+
+/// Both must be from 1 to n - 1.
+priv fn read_halves(r: [u8], s: [u8], high_s: bool) -> Option<Halves> {
+    if r.len != 32 || s.len != 32 { return .None }
+    let out = Halves { r: read32(r), s: read32(s) }
+    if in_range(out.r) == 0 || in_range(out.s) == 0 { return .None }
+    if !high_s && below(HALF_N, out.s) == 1 { return .None }
+    .Some(out)
+}
+
+/// 1 when the number is from 1 to n - 1, otherwise 0. It doesn't branch, so it is safe for secrets.
+priv fn in_range(a: Limbs) -> u64 { below(a, N) & (none_set(a) ^ 1) }
+
+priv fn pack(at: Spot) -> [u8; 64] {
+    let out: [u8; 64] = [0; 64]
+    write32(at.x, mut out[0..32])
+    write32(at.y, mut out[32..64])
+    out
+}
+
+priv fn unpack(public: [u8]) -> Option<Spot> {
+    if public.len != 64 { return .None }
+    let at = Spot { x: read32(public[0..32]), y: read32(public[32..64]) }
+    if below(at.x, P) == 0 || below(at.y, P) == 0 { return .None }
+    let right = fe_add(fe_mul(fe_sq(at.x), at.x), Limbs { v: [7, 0, 0, 0] })
+    if fe_same(fe_sq(at.y), right) == 0 { return .None }
+    .Some(at)
+}

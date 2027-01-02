@@ -1,0 +1,39 @@
+namespace blood3.node
+
+// The examples in the notes, so they can't go stale.
+
+fn notes_read(chain: blood3.Chain, who: blood3.Address) -> str needs { Wire, std.sys.Clock } fails { Trouble } {
+    let node = Node.new(chain)
+    let b = batch()
+    let first = b.add(price())
+    let second = b.add(price(2))
+    let got = node.send_batch(b)?
+    "${node.get(price())?} ${got.of(first)?} ${got.of(second)?} ${blood3.format_ether(node.balance(who)?)}"
+}
+
+fn notes_prepare(node: Node, from: blood3.Address, to: blood3.Address) -> str needs { Wire, std.sys.Clock } fails { Trouble } {
+    let n = Node.new(node.chain)
+    let u = n.prepare(blood3.transfer(to, uint.U256.from_u64(1)), from)?
+    "${u.json()}\n${blood3.hex(u.bytes())}\n${blood3.hex(u.digest())}"
+}
+
+fn notes_sign_in(mut nonces: Nonces, mine: str, text: str, signature: str) -> Option<blood3.Address> needs { std.sys.Clock } {
+    let now = clock()
+    if !nonces.take(mine, now) { return .None }
+    let door = Door { site: "https://example.com", chain_id: 1, nonce: mine.clone(), now }
+    let m: Option<SignInMessage> = try check_sign_in(text, blood3.unhex(signature) ?? [], door)
+    if m is .Some(x) { .Some(x.who) } else { .None }
+}
+
+test "the notes' examples" {
+    let answers: Vec<Canned> = [canned("eth_chainId", "\"0x1\""), canned_read(price(), blood3.answer_number(5)), canned_read(price(2), blood3.answer_number(6)), canned("eth_getBalance", "\"0xde0b6b3a7640000\""), canned("eth_estimateGas", "\"0x5208\""), canned("eth_getTransactionCount", "\"0x0\""), canned("eth_gasPrice", "\"0x9\""), canned("eth_getBlockByNumber", about_block(9, 2, 1).answer)]
+    provide { Wire.Pretend(answers), std.sys.Clock.Test } {
+        assert notes_read(one(), a(ANN))? == "5 5 6 1"
+        assert notes_prepare(Node.new(one()), a(ANN), bo())?.contains("\"gas\":\"0x5208\"")
+    }
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let nonces = Nonces.new()
+        let mine = nonces.give(clock())?
+        assert notes_sign_in(mut nonces, mine, SIGN_IN, SIGN_IN_SIG) is .None && nonces.given[0].nonce == ""
+    }
+}

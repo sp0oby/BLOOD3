@@ -1,0 +1,78 @@
+namespace blood3.signer
+
+// AES-128 in counter mode (FIPS 197, SP 800-38A). Keystores need it, and Blood's std only has AES-GCM.
+// It works the S-box out instead of looking it up, so that the time it takes doesn't depend on the key. That's slow,
+// but a keystore is two blocks long.
+
+/// a * b in AES's field.
+@overflow(wrap)
+priv fn aes_times(a: u8, b: u8) -> u8 {
+    let out: u8 = 0
+    let x = a
+    for i in 0..8u8 {
+        out = out ^ (x & (0 - ((b >> i) & 1)))
+        x = (x << 1) ^ (0x1b & (0 - (x >> 7)))
+    }
+    out
+}
+
+/// The S-box: 1/x, which is x^254, and then a few rotations.
+priv fn aes_sub(x: u8) -> u8 {
+    let y = x
+    for _ in 0..6u64 { y = aes_times(aes_times(y, y), x) }
+    y = aes_times(y, y)
+    y ^ y.rotate_left(1) ^ y.rotate_left(2) ^ y.rotate_left(3) ^ y.rotate_left(4) ^ 0x63
+}
+
+/// The eleven round keys.
+priv fn aes_keys(key: [u8], mut out: [u8; 176]) requires key.len == 16 {
+    for i in 0..16u64 { out[i] = key[i] }
+    let round: u8 = 1
+    for at in 4..44u64 {
+        let w: [u8; 4] = [out[4 * at - 4], out[4 * at - 3], out[4 * at - 2], out[4 * at - 1]]
+        if at % 4 == 0 {
+            w = [aes_sub(w[1]) ^ round, aes_sub(w[2]), aes_sub(w[3]), aes_sub(w[0])]
+            round = aes_times(round, 2)
+        }
+        for i in 0..4u64 { out[4 * at + i] = out[4 * at + i - 16] ^ w[i] }
+    }
+}
+
+priv fn aes_block(keys: [u8; 176], mut s: [u8; 16]) {
+    for i in 0..16u64 { s[i] = s[i] ^ keys[i] }
+    for round in 1..11u64 {
+        let t: [u8; 16] = [0; 16]
+        // SubBytes and ShiftRows: row r moves r columns to the left.
+        for c in 0..4u64 { for r in 0..4u64 { t[4 * c + r] = aes_sub(s[4 * ((c + r) % 4) + r]) } }
+        for c in 0..4u64 {
+            let all = t[4 * c] ^ t[4 * c + 1] ^ t[4 * c + 2] ^ t[4 * c + 3]
+            for r in 0..4u64 {
+                let mixed = if round == 10 { 0 } else { all ^ aes_times(t[4 * c + r] ^ t[4 * c + (r + 1) % 4], 2) }
+                s[4 * c + r] = t[4 * c + r] ^ mixed ^ keys[16 * round + 4 * c + r]
+            }
+        }
+        std.mem.volatile_zero(mut t)
+    }
+}
+
+/// Encrypts or decrypts `data` in place: in counter mode they are the same thing.
+priv fn aes_ctr(key: [u8], iv: [u8], mut data: [u8]) requires key.len == 16 && iv.len == 16 {
+    let keys: [u8; 176] = [0; 176]
+    aes_keys(key, mut keys)
+    let counter: [u8; 16] = [0; 16]
+    for i in 0..16u64 { counter[i] = iv[i] }
+    let at: u64 = 0
+    while at < data.len {
+        let pad = counter
+        aes_block(keys, mut pad)
+        for i in 0..std.num.min(16, data.len - at) { data[at + i] = data[at + i] ^ pad[i] }
+        std.mem.volatile_zero(mut pad)
+        // The whole block is one big number, highest byte first.
+        for i in 0..16u64 {
+            counter[15 - i] = counter[15 - i].wrapping_add(1)
+            if counter[15 - i] != 0 { break }
+        }
+        at += 16
+    }
+    std.mem.volatile_zero(mut keys)
+}

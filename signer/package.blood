@@ -1,0 +1,9 @@
+/// Signs with a private key held by a command-line program. Never for a web page, and it refuses to compile into one.
+/// Read docs/keys.md before giving it a key that matters.
+Package {
+    name: "blood3.signer"
+    version: "0.6.0"
+    caps: []
+    test_caps: [.Env, .Fs, .Random, .Stdio, .Tty]
+    deps: [Dep { name: "blood3" }, Dep { name: "blood3.curve" }, Dep { name: "uint", source: .Blood }]
+}

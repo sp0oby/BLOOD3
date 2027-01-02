@@ -1,0 +1,61 @@
+namespace blood3
+
+// Printed from viem 2.58.19's own definitions: id, name, coin, explorer.
+const VIEM_CHAINS: [(u64, str, str, str); 40] = [
+    (1, "Ethereum", "ETH", "https://etherscan.io"),
+    (11155111, "Sepolia", "ETH", "https://sepolia.etherscan.io"),
+    (8453, "Base", "ETH", "https://basescan.org"),
+    (84532, "Base Sepolia", "ETH", "https://sepolia.basescan.org"),
+    (42161, "Arbitrum One", "ETH", "https://arbiscan.io"),
+    (421614, "Arbitrum Sepolia", "ETH", "https://sepolia.arbiscan.io"),
+    (10, "OP Mainnet", "ETH", "https://optimistic.etherscan.io"),
+    (11155420, "OP Sepolia", "ETH", "https://optimism-sepolia.blockscout.com"),
+    (137, "Polygon", "POL", "https://polygonscan.com"),
+    (80002, "Polygon Amoy", "POL", "https://amoy.polygonscan.com"),
+    (4663, "Robinhood Chain", "ETH", "https://robinhoodchain.blockscout.com"),
+    (46630, "Robinhood Chain Testnet", "ETH", "https://explorer.testnet.chain.robinhood.com"),
+    (56, "BNB Smart Chain", "BNB", "https://bscscan.com"),
+    (97, "BNB Smart Chain Testnet", "tBNB", "https://testnet.bscscan.com"),
+    (43114, "Avalanche", "AVAX", "https://snowtrace.io"),
+    (43113, "Avalanche Fuji", "AVAX", "https://testnet.snowtrace.io"),
+    (7777777, "Zora", "ETH", "https://explorer.zora.energy"),
+    (999999999, "Zora Sepolia", "ETH", "https://sepolia.explorer.zora.energy"),
+    (59144, "Linea Mainnet", "ETH", "https://lineascan.build"),
+    (59141, "Linea Sepolia Testnet", "ETH", "https://sepolia.lineascan.build"),
+    (81457, "Blast", "ETH", "https://blastscan.io"),
+    (168587773, "Blast Sepolia", "ETH", "https://sepolia.blastscan.io"),
+    (2741, "Abstract", "ETH", "https://abscan.org"),
+    (11124, "Abstract Testnet", "ETH", "https://sepolia.abscan.org"),
+    (33139, "ApeChain", "APE", "https://apescan.io"),
+    (57073, "Ink", "ETH", "https://explorer.inkonchain.com"),
+    (763373, "Ink Sepolia", "ETH", "https://explorer-sepolia.inkonchain.com"),
+    (130, "Unichain", "ETH", "https://uniscan.xyz"),
+    (1301, "Unichain Sepolia", "ETH", "https://sepolia.uniscan.xyz"),
+    (100, "Gnosis", "XDAI", "https://gnosisscan.io"),
+    (534352, "Scroll", "ETH", "https://scrollscan.com"),
+    (42220, "Celo", "CELO", "https://celoscan.io"),
+    (5000, "Mantle", "MNT", "https://mantlescan.xyz"),
+    (80094, "Berachain", "BERA", "https://berascan.com"),
+    (143, "Monad", "MON", "https://monadscan.com"),
+    (480, "World Chain", "ETH", "https://worldscan.org"),
+    (1868, "Soneium Mainnet", "ETH", "https://soneium.blockscout.com"),
+    (360, "Shape", "ETH", "https://shapescan.xyz"),
+    (146, "Sonic", "S", "https://sonicscan.org"),
+    (999, "HyperEVM", "HYPE", "https://hyperevmscan.io"),
+]
+
+test "networks match viem's" {
+    for v in VIEM_CHAINS {
+        let .Some(c) = chain_by_id(v.0, "https://rpc.test") else { fail std.NotFound {} }
+        assert c.id == v.0 && c.name == v.1 && c.symbol == v.2 && c.explorer == v.3 && c.rpc == "https://rpc.test" && c.backups.is_empty()
+        assert c.tx_page("0xaa") == "${v.3}/tx/0xaa"
+    }
+    assert chain_by_id(0, "") is .None && chain_by_id(18446744073709551615, "") is .None
+    assert robinhood("https://a.test").backed_by(["https://b.test"]).rpcs() == ["https://a.test", "https://b.test"]
+}
+
+test "named chains group reads, except where Multicall3 is somewhere else" {
+    let at = Address.parse(MULTICALL3)
+    assert base("x").multicall == at && robinhood("x").multicall == at && ethereum("x").multicall == at
+    assert abstract("x").multicall is .None && abstract_testnet("x").multicall is .None
+}

@@ -1,0 +1,7 @@
+/// A page with nothing on it but a "Connect wallet" button.
+Package {
+    name: "connect"
+    entry: "connect.main"
+    ffi: Ffi { symbols: ["blood3_open", "blood3_step", "blood3_read"] }
+    deps: [Dep { name: "blood3" }, Dep { name: "blood3.connect" }, Dep { name: "html", source: .Blood }, Dep { name: "blood3.kit", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]
+}

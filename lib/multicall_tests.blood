@@ -1,0 +1,230 @@
+namespace blood3
+
+// Made with cast.
+const GROUP_CALL: str = "0x82ad56cb00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000e000000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c800000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000000401020304000000000000000000000000000000000000000000000000000000000000000000000000000000003c44cdddb6a900fa2b585dd299e03d12fa4293bc00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000060000000000000000000000000000000000000000000000000000000000000000418160ddd00000000000000000000000000000000000000000000000000000000"
+const GROUP_ANSWER: str = "0x00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000160000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000000408c379a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000000"
+
+fn numbered(to: Address, n: u64) -> Read<u64> { let d: Vec<u8> = [1, 2, 3, n.to_u8()]; Read { to, data: .Some(move d), answer: one_number } }
+fn one_number(move data: Vec<u8>) -> Option<u64> {
+    let all: Option<Vec<Value>> = try decode([.Uint { bits: 64 }], data)
+    let .Some(v) = all else { return .None }
+    let out: Option<u64> = try as_u64(v[0])
+    out
+}
+
+fn say(mut l: Link, c: Call, body: str) {
+    let m: Option<std.json.Value> = try std.json.Value.parse("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},$body}]}")
+    if m is .Some(v) { let _ = take(mut l, v) }
+}
+
+/// The reads inside a group, or `None` if it's a single call.
+fn inside(l: Link, c: Call) -> Option<u64> { if pending_at(l, c.id) is .Some(i) { if l.pending[i].ask is .Group { ids } { return .Some(ids.len()) } }; .None }
+
+/// What leaves for the browser.
+fn leave(mut l: Link) -> Vec<Call> { settle(mut l); let calls = std.mem.take(mut l.calls); gather(mut l, calls) }
+
+/// A chain's answers: some numbers, some nothing at all, some refusals.
+fn truth(n: u64) -> Option<Vec<u8>> { match n % 5 { 3 => .Some([]), 4 => .None, _ => .Some(bytes32(n)) } }
+const REVERTED: str = "\"error\":{\"code\":3,\"message\":\"execution reverted\",\"data\":\"0x08c379a0\"}"
+fn single(n: u64) -> str { if truth(n) is .Some(b) { "\"result\":\"${hex(b)}\"" } else { REVERTED.clone() } }
+fn together(of: Vec<u64>) -> str {
+    let all: Vec<Value> = []
+    for n in of { let t = truth(n); all.push(.Many { v: [.Bool { v: t is .Some(_) }, .Bytes { v: t ?? [] }] }) }
+    answer_values([.List { of: [.Tuple { of: [.Bool, .Bytes] }] }], [.Many { v: all }])
+}
+
+/// The last byte of each read in a call's data.
+fn asked_for(c: Call) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in 0..200u64 { if c.params.contains("010203${std.enc.hex_str([n.to_u8()])}") { out.push(n) } }
+    out
+}
+
+fn chain_says(mut l: Link, c: Call) { let of = asked_for(c); if inside(l, c) is .Some(_) { let t = together(of); say(mut l, c, "\"result\":$t") } else { say(mut l, c, single(of[0])) } }
+
+test "a group's bytes match cast's" {
+    let l = Link.new(ethereum("https://a.test"))
+    let a = Address.parse("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") ?? ZERO_ADDRESS
+    let b = Address.parse("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") ?? ZERO_ADDRESS
+    l.round += 1
+    let _ = l.get(numbered(a, 4))
+    let supply = numbered(b, 0)
+    supply.data = .Some(selector("totalSupply()"))
+    let _ = l.get(supply)
+    // Different contracts don't share a group, so put these two together by hand.
+    let out = leave(mut l)
+    assert out.len() == 2
+    let reads: Vec<Value> = [.Many { v: [.Address { v: a }, .Bool { v: true }, .Bytes { v: [1, 2, 3, 4] }] }, .Many { v: [.Address { v: b }, .Bool { v: true }, .Bytes { v: selector("totalSupply()") }] }]
+    let both = one_group(mut l, "https://a.test", Address.parse(MULTICALL3) ?? ZERO_ADDRESS, [1, 2], out, reads)
+    assert both.params == "[{\"to\":\"$MULTICALL3\",\"data\":\"$GROUP_CALL\"},\"latest\"]"
+    let parts: Option<Vec<Option<Vec<u8>>>> = try split_answers(unhex(GROUP_ANSWER) ?? [], 3)
+    assert parts == .Some([.Some(bytes32(7)), .None, .Some([])])
+    let wrong: Option<Vec<Option<Vec<u8>>>> = try split_answers(unhex(GROUP_ANSWER) ?? [], 2)
+    assert wrong is .None
+}
+
+test "every read gets the answer it would have got alone" (seed: u64) {
+    let d = dice(seed)
+    let (l, k) = (Link.new(ethereum("https://a.test")), Link.new(Chain { id: 1, name: "T", rpc: "https://a.test" }))
+    let reads: Vec<u64> = []
+    for n in 0..60u64 { if d.roll(3) == 0 { reads.push(n) } }
+    for _ in 0..3u64 {
+        for _ in 0..3u64 {
+            l.round += 1
+            k.round += 1
+            for n in reads { assert l.get(numbered(ZERO_ADDRESS, n)) == k.get(numbered(ZERO_ADDRESS, n)) || l.reads() == .Loading || !l.calls.is_empty() }
+            for c in leave(mut l) { chain_says(mut l, c) }
+            for c in leave(mut k) { assert inside(k, c) is .None; chain_says(mut k, c) }
+        }
+        l.round += 1
+        k.round += 1
+        for n in reads { assert l.get(numbered(ZERO_ADDRESS, n)) == k.get(numbered(ZERO_ADDRESS, n)) }
+        assert l.reads() == k.reads() && l.slots.len() == k.slots.len()
+        for i in 0..l.slots.len() { assert l.slots[i].answer == k.slots[i].answer && l.slots[i].failed == k.slots[i].failed && l.slots[i].odd == k.slots[i].odd && !l.slots[i].waiting }
+        refresh(mut l)
+        refresh(mut k)
+    }
+}
+
+test "groups have a limit" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    for n in 0..100u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+    let out = leave(mut l)
+    assert out.len() == 3 && inside(l, out[0]) == .Some(40) && inside(l, out[2]) == .Some(20)
+    let big = Link.new(ethereum("https://a.test"))
+    big.round += 1
+    for n in 0..6u64 { let r = numbered(ZERO_ADDRESS, n); r.data = .Some(Vec.filled(if n == 5 { 20_000 } else { 5_000 }, n.to_u8())); let _ = big.get(r) }
+    // Three fit, then two, and the largest goes by itself.
+    let went = leave(mut big)
+    assert went.len() == 3
+    for c in went { assert c.params.len() < 45_000 }
+}
+
+test "a chain without Multicall3 is asked one by one, for good" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    for n in 0..3u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+    let out = leave(mut l)
+    assert out.len() == 1
+    say(mut l, out[0], "\"result\":\"0x\"")
+    assert l.reads() == .Loading && l.problem is .None
+    out = leave(mut l)
+    assert out.len() == 3
+    for c in out { chain_says(mut l, c) }
+    assert l.reads() == .Ready && l.get(numbered(ZERO_ADDRESS, 2)) == .Some(2)
+    refresh(mut l)
+    assert leave(mut l).len() == 3
+}
+
+test "one greedy read doesn't end grouping, and two bad groups do" {
+    let l = Link.new(ethereum("https://a.test"))
+    for turn in 0..3u64 {
+        l.round += 1
+        for n in 0..3u64 { let _ = l.get(numbered(ZERO_ADDRESS, turn * 10 + n)) }
+        let out = leave(mut l)
+        assert out.len() == (if turn == 2 { 3 } else { 1 })
+        for c in out { if inside(l, c) is .Some(_) { say(mut l, c, "\"error\":{\"code\":-32000,\"message\":\"out of gas\"}") } else { chain_says(mut l, c) } }
+        for c in leave(mut l) { assert inside(l, c) is .None; chain_says(mut l, c) }
+        assert l.reads() == .Ready
+    }
+}
+
+test "an RPC that can't take a big message, and one that's gone" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    for n in 0..3u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+    let out = leave(mut l)
+    say(mut l, out[0], GONE)
+    out = leave(mut l)
+    assert out.len() == 3
+    // Gone: nothing was learned about groups.
+    for c in out { say(mut l, c, GONE) }
+    assert l.reads() == .Unreachable && leave(mut l).is_empty()
+    l.retry()
+    out = leave(mut l)
+    assert out.len() == 1
+    say(mut l, out[0], GONE)
+    for c in leave(mut l) { chain_says(mut l, c) }
+    assert l.reads() == .Ready
+    // Singles worked where the group didn't.
+    refresh(mut l)
+    assert leave(mut l).len() == 3
+}
+
+test "told to slow down, it doesn't send more" {
+    let l = Link.new(ethereum("https://a.test").backed_by(["https://b.test"]))
+    l.round += 1
+    for n in 0..3u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+    for _ in 0..2u64 {
+        let out = leave(mut l)
+        assert out.len() == 1
+        say(mut l, out[0], "\"error\":{\"code\":-32005,\"message\":\"limit exceeded\"}")
+    }
+    assert leave(mut l).is_empty() && l.reads() == .Unreachable
+}
+
+test "names and balances are never grouped" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    let _ = l.address_of("vitalik.eth", ethereum("https://a.test"))
+    let _ = l.address_of("nick.eth", ethereum("https://a.test"))
+    let _ = l.balance(ZERO_ADDRESS)
+    for n in 0..2u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)) }
+    let out = leave(mut l)
+    assert out.len() == 4
+    for c in out { if c.params.contains("eeeeeeee14d718c2") { assert inside(l, c) is .None && c.params.contains("\"to\":\"$RESOLVER\"") } }
+}
+
+test "two chains are grouped apart" {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    let other = Chain { id: 10, name: "O", rpc: "https://o.test" }
+    for n in 0..2u64 { let _ = l.get(numbered(ZERO_ADDRESS, n)); let _ = l.get_on(other, numbered(ZERO_ADDRESS, n)); let _ = l.get_on(sepolia("https://s.test"), numbered(ZERO_ADDRESS, n)) }
+    let out = leave(mut l)
+    assert out.len() == 4
+    for c in out { assert (inside(l, c) is .Some(_)) == (c.rpc != "https://o.test") }
+}
+
+/// Pretends about the even reads, and lets the odd ones go out.
+struct Half { asked: u64 }
+impl Page for Half {
+    fn view(mut _p: Half, mut link: Link) -> html.Html {
+        let sum: u64 = 0
+        for n in [0u64, 1, 2, 5, 6] { sum += link.get(numbered(ZERO_ADDRESS, n)) ?? 0 }
+        html"<p>$sum</p>"
+    }
+    fn on(mut _p: Half, mut _link: Link, _event: Event) {}
+    fn pretend(mut p: Half, _link: Link, call: Call) -> Option<str> {
+        p.asked += 1
+        for n in [0u64, 2, 6] { if call.asks(numbered(ZERO_ADDRESS, n)) { return .Some(answer_number(n)) } }
+        .None
+    }
+}
+
+test "pretend answers see single reads, and only real ones are grouped" {
+    let s = stage(Half { asked: 0 }, ethereum("https://a.test"))
+    // Five reads were offered to the page, and the group of two wasn't.
+    assert s.session.page.asked == 5 && s.session.held.len() == 3
+    let groups: u64 = 0
+    for p in s.session.link.pending { if p.ask is .Group { ids } { groups += 1; assert ids.len() == 2 } }
+    assert groups == 1
+    s.wait()
+    assert s.html() == "<p>8</p>"
+}
+
+test "mixed reads put several contracts in one group, and only when asked to" {
+    let a = Address.parse("0x70997970C51812dc3A010C7d01b50e0d17dc79C8") ?? ZERO_ADDRESS
+    let b = Address.parse("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") ?? ZERO_ADDRESS
+    for mixed in [true, false] {
+        let chain = ethereum("https://a.test")
+        let l = Link.new(if mixed { chain.with_mixed_reads() } else { chain })
+        l.round += 1
+        let _ = l.get(numbered(a, 1))
+        let _ = l.get(numbered(b, 2))
+        let out = leave(mut l)
+        assert out.len() == (if mixed { 1 } else { 2 })
+        for c in out { chain_says(mut l, c) }
+        assert l.get(numbered(a, 1)) == .Some(1) && l.get(numbered(b, 2)) == .Some(2)
+    }
+}

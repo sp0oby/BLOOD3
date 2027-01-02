@@ -1,0 +1,83 @@
+namespace blood3.signer
+
+// What an audit found, and that it stays fixed.
+
+const SHEET: str = "{\"version\":3,ADDRESS\"crypto\":{\"cipher\":\"aes-128-ctr\",\"cipherparams\":{\"iv\":\"IV\"},\"ciphertext\":\"CT\",\"kdf\":\"pbkdf2\",\"kdfparams\":{\"c\":1000,\"prf\":\"hmac-sha256\",\"dklen\":32,\"salt\":\"SALT\"},\"mac\":\"MAC\"}}"
+fn sheet(iv: str, address: str) -> str {
+    let salt = Vec.filled<u8>(32, 7)
+    let key: [u8; 32] = [0; 32]
+    std.crypto.pbkdf2_hmac_sha256_into(std.bytes.of_str("pw"), salt, 1000, mut key) catch { _ => {} }
+    let sealed: [u8; 32] = [17; 32]
+    aes_ctr(key[0..16], Vec.filled<u8>(16, 11), mut sealed)
+    let all = key[16..32].to_vec()
+    all.push_bytes(sealed)
+    SHEET.replace("ADDRESS", address).replace("IV", iv).replace("CT", std.enc.hex_str(sealed)).replace("SALT", std.enc.hex_str(salt)).replace("MAC", std.enc.hex_str(std.crypto.keccak256(all)))
+}
+const REAL: str = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+const GOOD_IV: str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+const BAD_IV: str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+
+test "audit 3: without an address in the file, the address asked for catches a changed iv" {
+    provide { std.sys.Random.Live } {
+        assert tried(sheet(GOOD_IV, ""), "pw") == REAL
+        assert tried(sheet(BAD_IV, "\"address\":\"19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\","), "pw") == "WrongAddress"
+        // cast writes no address at all, so this is every keystore made by cast.
+        for none in ["", "\"address\":\"\","] {
+            let pw = std.bytes.of_str("pw")
+            let want = blood3.Address.parse(REAL)
+            let key = unlock(std.bytes.of_str(sheet(GOOD_IV, none)), pw, want)?
+            key.close()
+            let other = unlock(std.bytes.of_str(sheet(BAD_IV, none)), pw, want) catch { e => { assert e == .WrongAddress; continue } }
+            other.close()
+            assert false
+        }
+        for odd in ["\"address\":5,", "\"address\":null,"] { assert tried(sheet(GOOD_IV, odd), "pw") == "NotAKeystore" }
+    }
+}
+
+fn form(move shapes: Vec<blood3.Shape>, move message: Vec<blood3.Value>) -> blood3.Typed {
+    blood3.Typed { domain: blood3.Domain { name: "N", version: "1", chain_id: 1, contract: ann() }, shapes, message }
+}
+fn signs(t: blood3.Typed) -> bool needs { std.sys.Random } fails { Error } {
+    let key = key_of(ANVIL)?
+    defer key.close();
+    (try sign_typed(key, t)).is_ok()
+}
+
+test "audit 2: typed data that no form can show truthfully is refused" {
+    provide { std.sys.Random.Live } {
+        // Two fields with one name. Whoever reads the JSON sees only the last.
+        let twice = form([blood3.Shape { name: "Pay", fields: [blood3.field("to", "address"), blood3.field("to", "address")] }], [.Address { v: ann() }, .Address { v: blood3.ZERO_ADDRESS }])
+        assert !signs(twice)?
+        // No JSON at all, so there was nothing to look at.
+        let dark = form([blood3.Shape { name: "P", fields: [blood3.field("a", "string")] }], [.Bytes { v: [255] }])
+        assert dark.json() is .None && !signs(dark)?
+        // Types that Solidity spells differently, and names that aren't names.
+        for (name, kind) in [("a", "uint"), ("a", "uint08"), ("a)Q(uint8 b", "uint8")] { assert !signs(form([blood3.Shape { name: "P", fields: [blood3.field(name, kind)] }], [.Number { v: wei(1) }]))? }
+        // Ordinary shapes inside shapes, and lists, are still fine.
+        let mail: Vec<blood3.Shape> = [blood3.Shape { name: "Mail", fields: [blood3.field("from", "Person"), blood3.field("to", "Person[2]"), blood3.field("salt", "bytes32[]")] }, blood3.Shape { name: "Person", fields: [blood3.field("who", "address"), blood3.field("age", "uint8")] }]
+        let one = blood3.Value.Many { v: [.Address { v: ann() }, .Number { v: wei(9) }] }
+        assert signs(form(mail, [one.clone(), .Many { v: [one.clone(), one.clone()] }, .Many { v: [] }]))?
+        // A shape that takes the name of a built-in type.
+        assert !signs(form([blood3.Shape { name: "P", fields: [blood3.field("a", "uint256")] }, blood3.Shape { name: "uint256", fields: [] }], [.Many { v: [] }]))?
+    }
+}
+
+test "audit 5: the chain guard can't be edited or printed around" {
+    provide { std.sys.Random.Live } {
+        let key = key_of(ANVIL)?
+        defer key.close()
+        let s = sign_tx(key, plain(), free())?
+        assert !"$s".contains("raw") && "$s".contains(blood3.hex(s.hash))
+        s.chain = 1
+        assert (try s.raw_for(1)) == .Err(.WrongChain { signed_for: 31337, node: 1 })
+        assert !s.raw_for(31337)?.is_empty()
+    }
+}
+
+test "audit 6: fees that don't fit the kind of transaction are refused" {
+    let w = blood3.transfer(ann(), wei(5)).fees(wei(30), wei(3))
+    for old in [Fee.Legacy { price: wei(9) }, Fee.Fixed { price: wei(9) }] { assert (try tx_from(w, 1, 0, 21000, old)) == .Err(.MixedFees) }
+    w.max_fee = .None
+    assert (try tx_from(w, 1, 0, 21000, .Market { most: wei(9), tip: wei(0) })) == .Err(.MixedFees)
+}

@@ -1,0 +1,383 @@
+namespace blood3.node
+
+fn a(s: str) -> blood3.Address { blood3.Address.parse(s) ?? blood3.ZERO_ADDRESS }
+fn n(x: u64) -> uint.U256 { uint.U256.from_u64(x) }
+fn one() -> blood3.Chain { blood3.ethereum("https://a.test") }
+fn two() -> blood3.Chain { one().backed_by(["https://b.test"]) }
+fn first_number(move b: Vec<u8>) -> Option<u64> { let v: Option<u64> = try { blood3.as_u64(blood3.decode([.Uint { bits: 64 }], b)?[0])? }; v }
+fn price(to: u64 = 1) -> blood3.Read<u64> { let w: Vec<u8> = Vec.filled(20, 7); w[19] = to.to_u8(); blood3.Read { to: blood3.Address.from_bytes(w) ?? blood3.ZERO_ADDRESS, data: .Some([1, 2, 3, 4]), answer: first_number } }
+fn h(x: u64) -> str { blood3.hex(n(x).to_be_bytes()) }
+
+/// What happens to one request.
+enum Move {
+    Break { fault: Fault },
+    Raw { status: u64, body: str, wait: u64 },
+    Good { answers: Vec<Canned> },
+}
+
+fn raw(status: u64, body: str, wait: u64 = 0) -> Move { .Raw { status, body: body.clone(), wait } }
+fn refuses(code: i64, message: str, data: str = "") -> Move { raw(200, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":$code,\"message\":\"$message\"${if data.is_empty() { "" } else { ",\"data\":\"$data\"" }}}}") }
+fn good(more: Vec<Canned>) -> Move { let all: Vec<Canned> = [canned("eth_chainId", "\"0x1\""), canned_read(price(), blood3.answer_number(5)), canned_read(price(2), blood3.answer_number(6))]; for m in more { all.push(m.clone()) }; .Good { answers: all } }
+fn good_from(answers: Vec<Canned>) -> Move { .Good { answers: answers.clone() } }
+
+struct Tape.State { moves: Vec<Move>, at: u64, asked: Vec<str> }
+
+shareable service Tape {
+    /// Every request so far: where it went, and what it said.
+    fn asked() -> Vec<str>;
+}
+
+fn reel(move moves: Vec<Move>) -> Shared<Mutex<Tape.State>> { Shared.new_mutex<Tape.State>(Tape.State { moves, at: 0, asked: [] }) }
+
+/// An RPC that follows a script, one move for each request. The last one repeats.
+layer Script(move moves: Vec<Move>): Wire, Tape {
+    let state: Shared<Mutex<Tape.State>> = reel(move moves)
+    fn post(url: str, body: str, timeout_ms: u64, most: u64) -> Reply fails { Fault } {
+        let m = Shared.with_mutex(state, { mut s =>
+            s.asked.push("$url $body")
+            let m = s.moves[s.at].clone()
+            if s.at + 1 < s.moves.len() { s.at += 1 }
+            m
+        })
+        match m {
+            .Break { fault } => fail fault.clone(),
+            .Raw { status, body: b, wait } => Reply { status, body: std.bytes.of_str(b), wait },
+            .Good { answers } => provide { Wire.Pretend(answers.clone()) } { Wire.post(url, body, timeout_ms, most)? },
+        }
+    }
+    fn asked() -> Vec<str> { Shared.with_mutex(state, { mut s => s.asked.clone() }) }
+}
+
+test "reads, alone and together" {
+    provide { Script([good([canned("eth_getBalance", "\"0x10\""), canned("eth_blockNumber", "\"0x64\""), canned("eth_getCode", "\"0x\"")])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert node.get(price())? == 5
+        assert node.get_all([price(2), price(), price(2)])? == [6, 5, 6]
+        assert node.balance(a(ANN))? == n(16) && node.block_number()? == 100 && node.code(a(ANN))?.is_empty()
+        let b = batch(.Some(7))
+        let x = b.add(price())
+        let y = b.add(price(2))
+        let got = node.send_batch(b)?
+        assert got.of(y)? == 6 && got.of(x)? == 5
+        let asked = Tape.asked()
+        // The network is checked once, and the block goes where it should.
+        assert asked[0].contains("eth_chainId") && asked.len() == 7
+        assert asked[1].contains("\"latest\"") && asked[6].contains("\"0x7\"") && asked[6].contains("\"id\":2")
+    }
+}
+
+/// The trouble `get` runs into, in words, and where the requests went.
+fn story(c: blood3.Chain, settings: Settings = Settings {}) -> str needs { Wire, Tape, std.sys.Clock } {
+    let node = Node.new(c, settings)
+    let out = try { "got ${node.get(price())?}" } catch { e => e.words() }
+    for s in Tape.asked() { out.push(if s.starts_with("https://a.test") { " a" } else { " b" }) }
+    out
+}
+
+test "an outage moves everything to the next RPC, which stays" {
+    for bad in [raw(200, "<html>busy</html>"), raw(502, ""), raw(200, "{}"), raw(200, "[]"), raw(200, "null"), raw(200, "{\"id\":9,\"result\":\"0x1\"}"), raw(200, "{\"id\":\"1\",\"result\":\"0x1\"}"), raw(200, "{\"result\":\"0x1\"}"), raw(301, ""), refuses(-32005, "slow down"), refuses(0, "gateway"), refuses(-32000, "Too Many Requests"), raw(429, "{\"id\":null,\"error\":{\"code\":-32000,\"message\":\"wait\"}}"), raw(500, "{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"oops\"}}"), .Break { fault: .Slow }, .Break { fault: .Down { why: "x" } }] {
+        provide { Script([good([]), bad.clone(), good([])]), std.sys.Clock.Test } {
+            let node = Node.new(two())
+            assert node.get(price())? == 5
+            assert node.at == 1 && node.get(price(2))? == 6
+            assert Tape.asked()[1].starts_with("https://a.test") && Tape.asked()[3].starts_with("https://b.test") && Tape.asked()[4].starts_with("https://b.test")
+        }
+    }
+}
+
+test "a contract saying no isn't an outage" {
+    provide { Script([good([]), refuses(3, "execution reverted", "0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000c636c6f73656420746f6461790000000000000000000000000000000000000000")]), std.sys.Clock.Test } { assert story(two()) == "The contract said: closed today a a" }
+    provide { Script([good([]), refuses(3, "execution reverted", "0x4e487b710000000000000000000000000000000000000000000000000000000000000012")]), std.sys.Clock.Test } { assert story(two()) == "The contract panicked with code 18. a a" }
+    provide { Script([good([]), raw(500, "{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"execution reverted\"}}")]), std.sys.Clock.Test } { assert story(two()) == "The contract refused. a a" }
+    provide { Script([good([]), refuses(-32000, "insufficient funds for gas")]), std.sys.Clock.Test } { assert story(two()) == "Not enough coins for the value and the fee. a a" }
+    provide { Script([good([]), refuses(-32602, "bad \\u001b[31m\\u202e params")]), std.sys.Clock.Test } { assert story(two()) == "The RPC said no (-32602): bad ?[31m??? params a a" }
+}
+
+test "it gives up in the end, and waits longer each time" {
+    provide { Script([good([]), raw(503, "")]), std.sys.Clock.Test } {
+        let before = std.sys.Clock.now()
+        assert story(one()) == "No RPC answered: it answered with status 503. a a a a"
+        let waited = (std.sys.Clock.now() - before) / 1_000_000
+        assert waited >= 750 && waited < 1000
+    }
+    // It waits as long as it's told to, within reason.
+    provide { Script([good([]), raw(429, "", 3), good([])]), std.sys.Clock.Test } {
+        let before = std.sys.Clock.now()
+        assert story(one()) == "got 5 a a a"
+        assert (std.sys.Clock.now() - before) / 1_000_000 >= 3000
+    }
+    provide { Script([good([]), raw(429, "", 999999999999)]), std.sys.Clock.Test } {
+        let before = std.sys.Clock.now()
+        assert story(one()) == "No RPC answered: it says to slow down. a a a a"
+        assert (std.sys.Clock.now() - before) / 1_000_000 < 60_000
+    }
+    provide { Script([.Break { fault: .Slow }]), std.sys.Clock.Test } { assert story(one(), Settings { rounds: 2 }) == "No RPC answered: it took too long. a a" }
+}
+
+test "an RPC for another network is never used" {
+    let wrong = good_from([canned("eth_chainId", "\"0x5\""), canned_read(price(), blood3.answer_number(666))])
+    provide { Script([wrong.clone()]), std.sys.Clock.Test } { assert story(two()) == "The RPC is for another network. It says 5. a b" }
+    provide { Script([wrong.clone(), good([])]), std.sys.Clock.Test } { assert story(two()) == "got 5 a b b" }
+    // One that answers nonsense about it isn't trusted either.
+    for odd in ["null", "1", "\"\"", "\"0x\"", "\"1\"", "{}"] { provide { Script([good_from([canned("eth_chainId", odd)])]), std.sys.Clock.Test } { assert story(one(), Settings { rounds: 1 }) == "No RPC answered: it won't say which network it's on. a" } }
+}
+
+test "answers that are too big, or the wrong shape" {
+    provide { Script([good([]), .Break { fault: .TooBig }]), std.sys.Clock.Test } { assert story(one()) == "The answer was too big. a a" }
+    provide { Script([good([]), .Break { fault: .TooBig }, good([])]), std.sys.Clock.Test } { assert story(two()) == "got 5 a a b b" }
+    provide { Script([good([]), raw(200, "{\"id\":1,\"result\":\"0x${std.enc.hex_str(Vec.filled<u8>(600, 1))}\"}")]), std.sys.Clock.Test } { assert story(one(), Settings { most_bytes: 1000 }) == "The answer was too big. a a" }
+    provide { Script([good([]), raw(200, "{\"id\":1,\"result\":\"0x\"}")]), std.sys.Clock.Test } { assert story(two()) == "That isn't the contract this expects. a a" }
+    provide { Script([good([]), raw(200, "{\"id\":1,\"result\":7}")]), std.sys.Clock.Test } { assert story(two()) == "The RPC's answer makes no sense: expected bytes. a a" }
+}
+
+test "batches come back in any order, but whole" {
+    let w = "\"result\":\"${h(5)}\""
+    for bad in ["[{\"id\":1,$w}]", "[{\"id\":1,$w},{\"id\":1,$w}]", "[{\"id\":1,$w},{\"id\":3,$w}]", "[{\"id\":0,$w},{\"id\":1,$w}]", "[{\"id\":1,$w},{\"id\":2}]", "[{\"id\":1,$w},null]", "{\"id\":1,$w}", "[{\"id\":1,$w},{\"id\":2,\"error\":{\"code\":429,\"message\":\"\"}}]"] {
+        provide { Script([good([]), raw(200, bad)]), std.sys.Clock.Test } {
+            let node = Node.new(one())
+            let got: Option<Vec<u64>> = try node.get_all([price(), price()])
+            assert got is .None
+        }
+    }
+    provide { Script([good([]), raw(200, "[{\"id\":2,\"result\":\"${h(9)}\"},{\"id\":1,\"result\":\"${h(8)}\"}]")]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.get_all([price(), price()])? == [8, 9] }
+    // One that takes no batches gets single questions.
+    provide { Script([good([]), refuses(-32600, "no batches"), good([])]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.get_all([price(), price(2)])? == [5, 6] && Tape.asked().len() == 4 }
+    provide { Script([good([])]), std.sys.Clock.Test } { let node = Node.new(one(), Settings { batch: 2 }); assert node.get_all([price(), price(2), price(), price(2), price()])? == [5, 6, 5, 6, 5] && Tape.asked().len() == 4 }
+}
+
+fn about_block(number: u64, hash: u64, parent: u64) -> Canned { canned("eth_getBlockByNumber", "{\"number\":\"${blood3.quantity(n(number))}\",\"hash\":\"${h(hash)}\",\"parentHash\":\"${h(parent)}\",\"timestamp\":\"0x65\",\"baseFeePerGas\":\"0x7\",\"gasLimit\":\"0x1c9c380\",\"transactions\":[\"${h(4)}\"]}", "\"${blood3.quantity(n(number))}\"") }
+
+test "blocks, transactions and receipts about something else are refused" {
+    let tx = "{\"hash\":\"${h(1)}\",\"from\":\"${a(ANN).lower()}\",\"to\":null,\"value\":\"0x1\",\"nonce\":\"0x2\",\"input\":\"0x03\",\"blockNumber\":null}"
+    let receipt = "{\"transactionHash\":\"${h(1)}\",\"status\":\"0x0\",\"blockNumber\":\"0x9\",\"blockHash\":\"${h(2)}\",\"from\":\"${a(ANN).lower()}\",\"to\":null,\"contractAddress\":\"${a(ANN).lower()}\",\"gasUsed\":\"0x5208\",\"logs\":[]}"
+    provide { Script([good([about_block(9, 2, 1), canned("eth_getBlockByNumber", about_block(9, 2, 1).answer, "\"0xa\""), canned("eth_getBlockByNumber", "null"), canned("eth_getTransactionByHash", tx), canned("eth_getTransactionReceipt", receipt)])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        let .Some(b) = node.block(9)? else { fail std.NotFound {} }
+        assert b.hash == h(2) && b.time == 101 && b.base_fee == .Some(n(7)) && b.transactions == [h(4)]
+        assert node.block(11)? is .None
+        assert (try node.block(10)).err() == .Some(.Odd { what: "it sent another block" })
+        let .Some(t) = node.transaction(h(1))? else { fail std.NotFound {} }
+        assert t.to is .None && t.block is .None && t.nonce == 2 && t.data == [3]
+        assert (try node.transaction(h(3))).err() == .Some(.Odd { what: "it sent another transaction" })
+        assert (try node.transaction("0x1\",\"")).err() == .Some(.BadArguments)
+        let .Some(r) = node.receipt(h(1))? else { fail std.NotFound {} }
+        assert !r.ok && r.block == 9 && r.created == .Some(a(ANN))
+        assert (try node.receipt(h(3))).err() == .Some(.Odd { what: "it sent another receipt" })
+        assert (try node.wait_for(h(1))).err() == .Some(.FailedOnChain { receipt: r })
+    }
+}
+
+test "waiting for a transaction that never comes" {
+    provide { Script([good([canned("eth_getTransactionReceipt", "null")])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        let before = std.sys.Clock.now()
+        assert (try node.wait_for(h(1), 10_000)).err() == .Some(.NotYet)
+        assert (std.sys.Clock.now() - before) / 1_000_000 <= 10_000
+    }
+}
+
+fn count_ping(move l: blood3.Log) -> Option<u64> { if l.topics.len() == 2 { .Some(l.data.len()) } else { .None } }
+fn pings() -> blood3.Search<u64> { blood3.Search { at: a(ANN), topics: [.Some(blood3.topic("Ping(uint256)")), .None], read: count_ping } }
+fn ping_at(block: u64, index: u64, more: str = "", who: str = ANN, topic: str = "Ping(uint256)") -> str { "{\"address\":\"${a(who).lower()}\",\"topics\":[\"${blood3.hex(blood3.topic(topic))}\",\"${h(block)}\"],\"data\":\"0x\",\"blockNumber\":\"${blood3.quantity(n(block))}\",\"logIndex\":\"${blood3.quantity(n(index))}\",\"transactionHash\":\"${h(block)}\"$more}" }
+
+/// An RPC with an event every hundred blocks, that won't search more than `widest` at once.
+layer Narrow(head: u64, widest: u64, how: str): Wire {
+    fn post(url: str, body: str, timeout_ms: u64, most: u64) -> Reply fails { Fault } {
+        let v: Option<std.json.Value> = try std.json.Value.parse(body)
+        let q = v ?? .Null
+        if word_at(q, "method") == "eth_chainId" { return Reply { status: 200, body: std.bytes.of_str("{\"id\":1,\"result\":\"0x1\"}") } }
+        if word_at(q, "method") == "eth_blockNumber" { return Reply { status: 200, body: std.bytes.of_str("{\"id\":1,\"result\":\"${blood3.quantity(n(head))}\"}") } }
+        let from: u64 = 0
+        let to: u64 = 0
+        let p = q.get_view("params")
+        if p is .Some(x) { let f = x.at_view(0); if f is .Some(y) { from = count_at(y, "fromBlock") ?? 0; to = count_at(y, "toBlock") ?? 0 } }
+        if to - from + 1 > widest {
+            if how == "slow" { fail .Slow }
+            if how == "big" { fail .TooBig }
+            return Reply { status: 200, body: std.bytes.of_str("{\"id\":1,\"error\":{\"code\":${how},\"message\":\"query returned more than 10000 results\"}}") }
+        }
+        let all: Vec<str> = []
+        for b in from..to + 1 { if b % 100 == 0 { all.push(ping_at(b, 3)) } }
+        Reply { status: 200, body: std.bytes.of_str("{\"id\":1,\"result\":[${std.text.join(all, ",")}]}") }
+    }
+}
+
+test "searching an RPC that refuses wide ranges, whatever way it says so" {
+    for how in ["-32000", "-32005", "-32602", "big", "slow"] {
+        provide { Narrow(50_000, 3_000, how), std.sys.Clock.Test } {
+            let node = Node.new(one())
+            node.width = 20_000
+            let got = node.past(pings(), .Block { n: 50 })?
+            assert got.len() == 500 && got[0].block == 100 && got[499].block == 50_000
+            assert node.width <= 20_000 && node.past(pings(), .Last { blocks: 250 })?.len() == 3
+            assert node.past(pings(), .Block { n: 50_001 })?.is_empty() && node.past(pings(), .Block { n: 0 }, .Some(99))?.len() == 1
+        }
+    }
+    provide { Narrow(5_000, 1, "-32005"), std.sys.Clock.Test } { let node = Node.new(one()); node.width = 64; assert node.past(pings(), .Block { n: 4_950 })?.len() == 1 }
+    provide { Narrow(5_000, 0, "-32000"), std.sys.Clock.Test } { let node = Node.new(one()); let got: Option<Vec<blood3.Found<u64>>> = try node.past(pings(), .Block { n: 0 }); assert got is .None }
+}
+
+test "events nobody asked for are refused, not skipped" {
+    let fine: Vec<str> = [ping_at(7, 1), ping_at(5, 2), ping_at(7, 0)]
+    provide { Script([good([canned("eth_blockNumber", "\"0x9\""), canned("eth_getLogs", "[${std.text.join(fine, ",")}]")])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        let got = node.past(pings(), .Block { n: 5 })?
+        assert got.len() == 3 && got[0].block == 5 && got[2].tx == h(7)
+    }
+    for bad in [ping_at(4, 1), ping_at(10, 1), ping_at(6, 1, ",\"removed\":true"), ping_at(6, 1, "", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"), ping_at(6, 1, "", ANN, "Pong(uint256)"), "{}", "null", "${ping_at(6, 1)},${ping_at(6, 1)}"] {
+        provide { Script([good([canned("eth_blockNumber", "\"0x9\""), canned("eth_getLogs", "[${fine[0]},$bad]")])]), std.sys.Clock.Test } {
+            let node = Node.new(one())
+            let why = try { let _ = node.past(pings(), .Block { n: 5 })?; "fine" } catch { Trouble.Odd { .. } => "odd", _ => "other" }
+            assert why == "odd"
+        }
+    }
+}
+
+fn head(x: u64) -> Canned { canned("eth_blockNumber", "\"${blood3.quantity(n(x))}\"") }
+
+test "watching waits for confirmations, carries on, and notices a reorganisation" {
+    let logs = canned("eth_getLogs", "[${ping_at(6, 0)}]", "\"fromBlock\":\"0x5\",\"toBlock\":\"0x8\"")
+    let w = Watch { next: 5, confirmations: 2 }
+    provide { Script([good([head(6)])]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.new_events(mut w, pings())?.is_empty() && w.next == 5 }
+    provide { Script([good([head(1)])]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.new_events(mut w, pings())?.is_empty() && w.next == 5 }
+    provide { Script([good([head(10), about_block(8, 88, 77), logs])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert node.new_events(mut w, pings())?.len() == 1 && w.next == 9 && w.seen == h(88)
+        assert node.new_events(mut w, pings())?.is_empty()
+    }
+    assert Watch.parse(w.text()) == .Some(w.clone()) && Watch.parse("9 2 2000 ") == .Some(Watch { next: 9, confirmations: 2 })
+    for bad in ["", "9", "9 2", "a 2 2000 ", "9 2 2000 0xzz", "-1 2 3 "] { assert Watch.parse(bad) is .None }
+    let later = Watch.parse(w.text()) ?? w.clone()
+    provide { Script([good([head(11), about_block(8, 89, 77), about_block(9, 99, 89)])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert (try node.new_events(mut later, pings())).err() == .Some(.Reorganised { block: 9 }) && later == w
+        assert (try node.new_blocks(mut later)).err() == .Some(.Reorganised { block: 9 }) && later == w
+        later.rewind(8)
+        assert node.new_blocks(mut later)?.len() == 2 && later.next == 10 && later.seen == h(99)
+    }
+    // A search that fails doesn't move it.
+    provide { Script([good([head(20), about_block(8, 88, 77), about_block(18, 9, 9)])]), std.sys.Clock.Test } { let node = Node.new(one()); let got: Option<Vec<blood3.Found<u64>>> = try node.new_events(mut w, pings()); assert got is .None && w.next == 9 }
+}
+
+fn bo() -> blood3.Address { a("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC") }
+fn big(s: str) -> uint.U256 { blood3.parse_units(s, 0) ?? uint.U256.ZERO }
+fn bytes(s: str) -> Vec<u8> { blood3.unhex(s) ?? [] }
+
+test "unsigned transactions match cast, and take a signature" {
+    let plain = Unsigned { chain_id: 1, nonce: 0, from: a(ANN), to: .Some(bo()), value: n(0), data: [], gas: 21_000, max_fee: n(20), tip: n(0) }
+    let call = Unsigned { chain_id: 8453, nonce: 300, from: a(ANN), to: .Some(bo()), value: big("1000000000000000000"), data: Vec.filled(300, 0xab), gas: 4_294_967_296, max_fee: n(2_000_000_000), tip: n(1_000_000_000) }
+    let short = Unsigned { chain_id: 31337, nonce: 127, from: a(ANN), to: .Some(bo()), value: n(1), data: [0x7f], gas: 128, max_fee: n(255), tip: n(1) }
+    let code = bytes("0x6001600155")
+    for _ in 0..52u64 { code.push(0) }
+    let make = Unsigned { chain_id: 11155111, nonce: 1, from: a(ANN), to: .None, value: n(0), data: code, gas: 500_000, max_fee: n(2_000_000_000), tip: n(7) }
+    for c in [(plain, PLAIN, PLAIN_SIGNED), (call, CALL, CALL_SIGNED), (short, SHORT, SHORT_SIGNED), (make, MAKE, MAKE_SIGNED)] {
+        assert blood3.hex(c.0.bytes()) == c.1
+        // Cast's signed form ends with v, r and s.
+        let whole = bytes(c.2)
+        let end = whole.len()
+        let r = whole[end - 65..end - 33].to_vec()
+        let s = whole[end - 32..end].to_vec()
+        let both: Vec<u8> = []
+        both.push_bytes(r)
+        both.push_bytes(s)
+        both.push(if whole[end - 67] == 1 { 28 } else { 27 })
+        assert c.0.signed(both) == .Some(whole.clone())
+        let other = c.0.clone()
+        other.nonce += 1
+        assert other.signed(both) is .None && c.0.signed(both[0..64].to_vec()) is .None
+        assert network_of(whole) == .Some(c.0.chain_id)
+        let v: Option<std.json.Value> = try std.json.Value.parse(c.0.json())
+        assert word_at(v ?? .Null, "nonce") == number(c.0.nonce)
+    }
+}
+
+test "preparing a transaction" {
+    let rich = canned("eth_getBalance", "\"0xffffffffffffff\"")
+    let all: Vec<Canned> = [rich.clone(), canned("eth_estimateGas", "\"0xc350\""), canned("eth_getTransactionCount", "\"0x7\"", "pending"), canned("eth_gasPrice", "\"0x9\""), canned("eth_getBlockByNumber", about_block(9, 2, 1).answer, "latest")]
+    let pay = blood3.Write { to: bo(), data: .Some([1]), value: n(3) }
+    provide { Script([good(all)]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        // This RPC doesn't suggest a tip.
+        let u = node.prepare(pay, a(ANN))?
+        assert u == Unsigned { chain_id: 1, nonce: 7, from: a(ANN), to: .Some(bo()), value: n(3), data: [1], gas: 62_500, max_fee: n(16), tip: n(2) }
+        let set = node.prepare(pay.gas(70_000).fees(n(100), n(50)), a(ANN), .Some(2))?
+        assert set.gas == 70_000 && set.max_fee == n(100) && set.tip == n(50) && set.nonce == 2
+        assert (try node.prepare(pay.fees(n(1), n(2)), a(ANN))).err() == .Some(.BadArguments)
+        assert node.prepare(blood3.create([1], [], []), a(ANN))?.to is .None
+        assert node.fee(pay, a(ANN))? == n(450_000)
+    }
+    provide { Script([good([canned("eth_maxPriorityFeePerGas", "\"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\""), all[0].clone(), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone()])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert (try node.prepare(pay, a(ANN))).err() == .Some(.TooDear { asked: uint.U256.MAX })
+    }
+    // An RPC can't talk anyone into a big tip: 101 gwei here. The program can still choose it.
+    provide { Script([good([canned("eth_maxPriorityFeePerGas", "\"0x178411b200\""), all[0].clone(), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone()])]), std.sys.Clock.Test } {
+        let node = Node.new(one())
+        assert (try node.prepare(pay, a(ANN))).err() == .Some(.TooDear { asked: n(101_000_000_000) })
+    }
+    provide { Script([good([canned("eth_maxPriorityFeePerGas", "\"0x178411b200\""), all[0].clone(), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone()])]), std.sys.Clock.Test } {
+        let node = Node.new(one(), Settings { dearest_tip: n(200_000_000_000) })
+        assert (try node.prepare(pay, a(ANN))).err() != .Some(.TooDear { asked: n(101_000_000_000) })
+    }
+    // 62,500 gas at 16, and 3 to send.
+    for c in [("\"0xf4243\"", true), ("\"0xf4242\"", false)] { provide { Script([good([canned("eth_getBalance", c.0), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone()])]), std.sys.Clock.Test } { let node = Node.new(one()); let got: Option<Unsigned> = try node.prepare(pay, a(ANN)); assert got.is_some() == c.1 } }
+}
+
+test "passing on a signed transaction" {
+    let raw_tx = bytes(PLAIN_SIGNED)
+    let hash = blood3.hex(std.crypto.keccak256(raw_tx))
+    // The hash is worked out here, whatever the RPC says.
+    provide { Script([good([canned("eth_sendRawTransaction", "\"${h(1)}\"")])]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.send_raw(raw_tx)? == hash && Tape.asked()[1].contains(PLAIN_SIGNED) }
+    let seen = canned("eth_getTransactionByHash", "{\"hash\":\"$hash\",\"from\":\"${a(ANN).lower()}\",\"value\":\"0x0\",\"nonce\":\"0x0\",\"input\":\"0x\"}")
+    // It arrived the first time, though nobody said so.
+    provide { Script([good([]), .Break { fault: .Slow }, refuses(-32000, "nonce too low"), good([seen])]), std.sys.Clock.Test } { let node = Node.new(one()); assert node.send_raw(raw_tx)? == hash }
+    provide { Script([good([]), refuses(-32000, "nonce too low"), good([canned("eth_getTransactionByHash", "null")])]), std.sys.Clock.Test } { let node = Node.new(one()); assert (try node.send_raw(raw_tx)).err() == .Some(.Denied { code: -32000, message: "nonce too low" }) }
+    provide { Script([good([])]), std.sys.Clock.Test } {
+        let node = Node.new(blood3.sepolia("https://a.test"))
+        assert (try node.send_raw(raw_tx)).err() == .Some(.WrongChain { said: 1 })
+        let none: Vec<u8> = []
+        for bad in [none, [2], bytes(PLAIN), raw_tx[0..raw_tx.len() - 1].to_vec(), [2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], [0xc1, 0xbb, 0xff], [5, 0xc0], [2, 0xc0], [0xc0, 0]] { assert (try node.send_raw(bad)).err() == .Some(.BadArguments) }
+        assert Tape.asked().is_empty()
+    }
+}
+
+test "any bytes at all can be a raw transaction" (seed: u64, junk: [u8; 80]) { let _ = network_of(junk[0..seed % 80].to_vec()); let t: Vec<u8> = [2, 0xc8]; t.push_bytes(junk); let _ = network_of(t); let _ = wrapped(junk); let _ = signer(junk[0..32], junk[0..65]) }
+
+struct Dice { state: u64 }
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 { d.state = d.state ^ (d.state << 13); d.state = d.state ^ (d.state >> 7); d.state = d.state ^ (d.state << 17); d.state % sides }
+
+fn odd(mut d: Dice) -> str {
+    let all = ["null", "true", "-1", "1.5", "18446744073709551615", "1e300", "[]", "{}", "[null,{}]", "\"\"", "\"0x\"", "\"0x0\"", "\"0xzz\"", "\"0xffffffffffffffff\"", "\"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"", "\"\u{e9}\"", "\"0x\u{e9}\"", "\"\\u0000\"", "<html>", ""]
+    all[d.roll(all.len())].clone()
+}
+
+/// The same JSON with some of its values swapped for odd ones.
+fn spoil(mut d: Dice, v: std.json.Value) -> str {
+    if d.roll(9) == 0 { return odd(mut d) }
+    if v.is_array() { let out: Vec<str> = []; for i in 0..v.len() { let x = v.at_view(i); if x is .Some(y) { out.push(spoil(mut d, y)) } }; return "[${std.text.join(out, ",")}]" }
+    if v is .Object { keys, .. } { let out: Vec<str> = []; for i in 0..keys.len() { let k = keys[i].clone(); let x = v.get_view(k); if x is .Some(y) { out.push("\"$k\":${spoil(mut d, y)}") } }; return "{${std.text.join(out, ",")}}" }
+    std.json.Value.encode(v)
+}
+
+test "an RPC that answers with nonsense" (seed: u64) {
+    let d = Dice { state: seed ^ 0x9e3779b97f4a7c15 | 1 }
+    let answers = [about_block(9, 2, 1).answer, "[${ping_at(6, 1)},${ping_at(7, 1)}]", "\"0x9\"", "{\"transactionHash\":\"${h(1)}\",\"status\":\"0x1\",\"blockNumber\":\"0x9\",\"blockHash\":\"${h(2)}\",\"from\":\"$ANN\",\"gasUsed\":\"0x1\",\"logs\":[${ping_at(6, 1)}]}", "\"0xffffffffffffffff\""]
+    let moves: Vec<Move> = [good([])]
+    for _ in 0..30u64 {
+        let v: Option<std.json.Value> = try std.json.Value.parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":${answers[d.roll(5)]}}")
+        moves.push(raw(if d.roll(5) == 0 { 500 } else { 200 }, spoil(mut d, v ?? .Null), d.roll(3)))
+    }
+    provide { Script(move moves), std.sys.Clock.Test } {
+        let node = Node.new(two())
+        let w = Watch { next: 5, confirmations: 0 }
+        for _ in 0..4u64 {
+            let _ = try { let _ = node.newest()?; true } catch { _ => false }
+            let _ = try { let _ = node.past(pings(), .Last { blocks: 5 })?; true } catch { _ => false }
+            let _ = try { let _ = node.receipt(h(1))?; true } catch { _ => false }
+            let _ = try { let _ = node.new_events(mut w, pings())?; true } catch { _ => false }
+            let _ = try { let _ = node.new_blocks(mut w)?; true } catch { _ => false }
+            let _ = try { let _ = node.fees()?; true } catch { _ => false }
+            let _ = try { let _ = node.get_all([price(), price()])?; true } catch { _ => false }
+        }
+    }
+}

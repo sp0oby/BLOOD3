@@ -1,0 +1,6 @@
+/// Sends coins from the command line, with a key from an encrypted keystore. Made for a test chain on your own machine.
+Package {
+    name: "pay"
+    entry: "pay.main"
+    deps: [Dep { name: "blood3" }, Dep { name: "blood3.signer" }, Dep { name: "uint", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

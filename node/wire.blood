@@ -1,0 +1,103 @@
+namespace blood3.node
+
+// How requests leave the program. Tests put something else here.
+
+/// What came back from one request.
+@derive(Eq, Show)
+pub struct Reply {
+    status: u64,
+    body: Vec<u8>,
+    /// How many seconds the server asked us to wait, or zero.
+    wait: u64 = 0,
+}
+
+/// Why nothing usable came back.
+@derive(Eq, Show)
+pub enum Fault {
+    /// It took too long.
+    Slow,
+    /// The answer was bigger than allowed.
+    TooBig,
+    /// `why` never holds the address, which may have a key in it.
+    Down { why: str },
+}
+
+/// Carries one JSON-RPC request to one address. `Wire.Web` is the real one.
+pub shareable service Wire {
+    fn post(url: str, body: str, timeout_ms: u64, most: u64) -> Reply fails { Fault };
+}
+
+/// Requests over the web. It follows no redirects, so a request only ever reaches the RPC you named.
+pub layer Wire.Web: Wire needs { http.Client } {
+    fn post(url: str, body: str, timeout_ms: u64, most: u64) -> Reply fails { Fault } {
+        let ms = std.num.max(timeout_ms, 1)
+        let req = http.ClientRequest.post(url).with_json_body(body).with_max_response_bytes(most)
+            .with_timeout(http.ClientTimeout { connect_ms: ms, headers_ms: ms, total_ms: ms, idle_ms: ms })
+        let res = http.Client.execute(req) catch { e => fail fault_of(e) }
+        Reply { status: res.status.to_u64(), wait: res.retry_after_secs() ?? 0, body: res.bytes().to_vec() }
+    }
+}
+
+fn fault_of(e: http.ClientError) -> Fault {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => .Slow,
+            .Insecure => .Down { why: "plain http isn't allowed here" },
+            .PrivateAddress { .. } => .Down { why: "it's on a private network, which isn't allowed here" },
+            .InvalidUrl { .. } => .Down { why: "its address isn't a web address" },
+            .Dns { .. } => .Down { why: "its name can't be looked up" },
+            .Connect { .. } => .Down { why: "can't connect to it" },
+            .Tls { .. } => .Down { why: "can't make a secure connection to it" },
+            _ => .Down { why: "the connection broke" },
+        },
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { .. } => .TooBig,
+            _ => .Down { why: "it didn't answer like a web server" },
+        },
+    }
+}
+
+/// How to connect: pass it to `http.Client.Reactor`. Plain http and private networks are allowed only when one
+/// of the chain's RPCs starts with `http://`, such as a node on your own machine.
+pub fn web_config(c: blood3.Chain) -> http.ClientReactorConfig {
+    let plain = false
+    for r in c.rpcs() { if std.text.ascii_lower_str(r).starts_with("http://") { plain = true } }
+    http.ClientReactorConfig { allow_http: plain, allow_private_ips: plain }
+}
+
+/// One made-up answer.
+@derive(Eq, Show)
+pub struct Canned {
+    method: str,
+    /// It's only for questions whose params have this in them. Empty fits all.
+    about: str,
+    /// JSON, such as `blood3.answer_number(5)`.
+    answer: str,
+}
+
+pub fn canned(method: str, answer: str, about: str = "") -> Canned { Canned { method: method.clone(), about: about.clone(), answer: answer.clone() } }
+
+/// A made-up answer to one read.
+pub fn canned_read<T>(read: blood3.Read<T>, answer: str) -> Canned { canned("eth_call", answer, "\"to\":\"${read.to.lower()}\",\"data\":\"${blood3.hex(read.data ?? [])}\"") }
+
+/// A made-up RPC for tests. The first answer that fits is used, and a question without one gets an error.
+pub layer Wire.Pretend(move answers: Vec<Canned>): Wire {
+    fn post(url: str, body: str, timeout_ms: u64, most: u64) -> Reply fails { Fault } {
+        let v: Option<std.json.Value> = try std.json.Value.parse(body)
+        let .Some(asked) = v else { fail .Down { why: "that isn't JSON" } }
+        if !asked.is_array() { return Reply { status: 200, body: std.bytes.of_str(pretend_one(asked, answers)) } }
+        let all: Vec<str> = []
+        for i in 0..asked.len() { let one = asked.at_view(i); if one is .Some(q) { all.push(pretend_one(q, answers)) } }
+        Reply { status: 200, body: std.bytes.of_str("[${std.text.join(all, ",")}]") }
+    }
+}
+
+fn pretend_one(q: std.json.Value, answers: Vec<Canned>) -> str {
+    let id: u64 = 0
+    let n = q.get_view("id")
+    if n is .Some(x) { id = x.as_u64() ?? 0 }
+    let params = q.get_view("params")
+    let words = if params is .Some(p) { std.json.Value.encode(p) } else { "[]" }
+    for a in answers { if a.method == word_at(q, "method") && words.contains(a.about) { return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${a.answer}}" } }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+}

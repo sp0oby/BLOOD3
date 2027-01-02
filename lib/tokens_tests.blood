@@ -1,0 +1,202 @@
+namespace blood3
+
+/// The data matches what cast encodes, and the answer is what the contract really said.
+fn said_by<T: std.Storable>(r: Read<T>, call: str, answer: str) -> Option<T> {
+    if hex(r.data ?? []) != call { return .None }
+    let f = r.answer
+    f(raw_of(answer))
+}
+
+fn sends(w: Write, to: str, call: str) -> bool { w.to == spot(to) && hex(w.data ?? []) == call && w.value.is_zero() }
+
+fn log_of(at: str, topics: str, data: str) -> Log {
+    let all: Vec<Vec<u8>> = []
+    for t in topics.split(" ") { all.push(raw_of(t)) }
+    Log { address: spot(at), topics: all, data: raw_of(data) }
+}
+
+fn mask(d: Option<Vec<u8>>) -> str { if d is .Some(b) { hex(b) } else { "any" } }
+
+/// Whether a search asks for exactly this event.
+fn finds<T>(s: Search<T>, topics: str) -> bool {
+    let marks: Vec<str> = []
+    for t in s.topics { marks.push(mask(t)) }
+    std.text.join(marks, " ") == topics
+}
+
+test "ERC-20 against OpenZeppelin" {
+    let t = erc20(spot(AT_COIN))
+    assert said_by(t.name(), COIN_NAME_CALL, COIN_NAME_ANSWER) == .Some("Plain Coin") && said_by(t.symbol(), COIN_SYMBOL_CALL, COIN_SYMBOL_ANSWER) == .Some("PLN")
+    assert said_by(t.decimals(), COIN_DECIMALS_CALL, COIN_DECIMALS_ANSWER) == .Some(6) && said_by(t.balance_of(spot(BOB)), COIN_BALANCE_CALL, COIN_BALANCE_ANSWER) == .Some(big(1500007))
+    assert said_by(t.total_supply(), COIN_SUPPLY_CALL, COIN_SUPPLY_ANSWER) == parse_ether("1000") && said_by(t.allowance(spot(ME), spot(ME)), COIN_ALLOWANCE_CALL, COIN_ALLOWANCE_ANSWER) == .Some(big(70))
+    assert sends(t.transfer(spot(BOB), big(1500000)), AT_COIN, COIN_TRANSFER_CALL) && sends(t.approve(spot(ME), big(77)), AT_COIN, COIN_APPROVE_CALL) && sends(t.transfer_from(spot(ME), spot(BOB), big(7)), AT_COIN, COIN_FROM_CALL)
+    let logs: Vec<Log> = [log_of(AT_COIN, COIN_TRANSFER_TOPICS_0, COIN_TRANSFER_DATA_0), log_of(AT_COIN, COIN_APPROVE_TOPICS_0, COIN_APPROVE_DATA_0), log_of(AT_TETHER, TETHER_TRANSFER_TOPICS_0, TETHER_TRANSFER_DATA_0)]
+    assert t.transfer_events(logs) == [Erc20Transfer { from_: spot(ME), to: spot(BOB), amount: big(1500000) }]
+    assert t.approval_events(logs) == [Erc20Approval { owner: spot(ME), spender: spot(ME), amount: big(77) }]
+    assert finds(t.transfer_search(.Some(spot(ME)), .Some(spot(BOB))), COIN_TRANSFER_TOPICS_0) && finds(t.approval_search(.Some(spot(ME)), .Some(spot(ME))), COIN_APPROVE_TOPICS_0)
+    assert t.transfer_search(.None, .None).topics[1] is .None
+}
+
+test "tokens older than the standard" {
+    let usdt = erc20(spot(AT_TETHER))
+    assert sends(usdt.transfer(spot(BOB), big(1500000)), AT_TETHER, TETHER_TRANSFER_CALL) && sends(usdt.approve(spot(ME), big(77)), AT_TETHER, TETHER_APPROVE_CALL)
+    assert usdt.transfer_events([log_of(AT_TETHER, TETHER_TRANSFER_TOPICS_0, TETHER_TRANSFER_DATA_0)]).len() == 1
+    assert said_by(usdt.decimals(), TETHER_DECIMALS_CALL, TETHER_DECIMALS_ANSWER) == .Some(6) && said_by(usdt.balance_of(spot(BOB)), TETHER_BALANCE_CALL, TETHER_BALANCE_ANSWER) == .Some(big(1500000))
+    let mkr = erc20(spot(AT_MAKER))
+    assert said_by(mkr.name(), MAKER_NAME_CALL, MAKER_NAME_ANSWER) == .Some("Maker") && said_by(mkr.symbol(), MAKER_SYMBOL_CALL, MAKER_SYMBOL_ANSWER) == .Some("MKR")
+}
+
+test "ERC-721 against OpenZeppelin" {
+    let t = erc721(spot(AT_PIECE))
+    assert said_by(t.owner_of(big(7)), PIECE_OWNER_CALL, PIECE_OWNER_ANSWER) == .Some(spot(BOB)) && said_by(t.token_uri(big(7)), PIECE_URI_CALL, PIECE_URI_ANSWER) == .Some("ipfs://bafy/7")
+    assert said_by(t.balance_of(spot(BOB)), PIECE_BALANCE_CALL, PIECE_BALANCE_ANSWER) == .Some(big(2)) && said_by(t.get_approved(big(9)), PIECE_APPROVED_CALL, PIECE_APPROVED_ANSWER) == .Some(spot(BOB))
+    assert said_by(t.is_approved_for_all(spot(ME), spot(BOB)), PIECE_IS_ALL_CALL, PIECE_IS_ALL_ANSWER) == .Some(true) && said_by(t.total_supply(), PIECE_SUPPLY_CALL, PIECE_SUPPLY_ANSWER) == .Some(big(3))
+    assert said_by(t.token_by_index(big(1)), PIECE_AT_CALL, PIECE_AT_ANSWER) == .Some(big(7)) && said_by(t.token_of_owner_by_index(spot(BOB), big(1)), PIECE_OF_AT_CALL, PIECE_OF_AT_ANSWER) == .Some(big(1))
+    assert said_by(supports_interface(t.at, IS_ERC721), PIECE_IS_721_CALL, PIECE_IS_721_ANSWER) == .Some(true) && said_by(supports_interface(t.at, IS_ERC1155), PIECE_IS_1155_CALL, PIECE_IS_1155_ANSWER) == .Some(false)
+    assert sends(t.safe_transfer_from(spot(ME), spot(BOB), big(7)), AT_PIECE, PIECE_SAFE_CALL) && sends(t.safe_transfer_with(spot(ME), spot(BOB), big(1), [0xbe, 0xef]), AT_PIECE, PIECE_SAFE_NOTE_CALL)
+    assert sends(t.transfer_from(spot(ME), spot(BOB), big(9)), AT_PIECE, PIECE_FROM_CALL) && sends(t.approve(spot(BOB), big(9)), AT_PIECE, PIECE_APPROVE_CALL) && sends(t.set_approval_for_all(spot(BOB), true), AT_PIECE, PIECE_ALL_CALL)
+    let logs: Vec<Log> = [log_of(AT_PIECE, PIECE_SAFE_TOPICS_0, PIECE_SAFE_DATA_0), log_of(AT_PIECE, PIECE_APPROVE_TOPICS_0, PIECE_APPROVE_DATA_0), log_of(AT_PIECE, PIECE_ALL_TOPICS_0, PIECE_ALL_DATA_0)]
+    assert t.transfer_events(logs) == [Erc721Transfer { from_: spot(ME), to: spot(BOB), id: big(7) }] && t.approval_events(logs) == [Erc721Approval { owner: spot(ME), approved: spot(BOB), id: big(9) }]
+    assert t.approval_for_all_events(logs) == [ApprovalForAll { owner: spot(ME), operator: spot(BOB), approved: true }]
+    assert finds(t.transfer_search(.Some(spot(ME)), .Some(spot(BOB)), .Some(big(7))), PIECE_SAFE_TOPICS_0) && finds(t.approval_search(.Some(spot(ME)), .Some(spot(BOB)), .Some(big(9))), PIECE_APPROVE_TOPICS_0)
+    assert finds(t.approval_for_all_search(.Some(spot(ME)), .Some(spot(BOB))), PIECE_ALL_TOPICS_0)
+    // The two standards share the event's name, but not its shape.
+    assert erc20(t.at).transfer_events(logs).is_empty() && erc721(spot(AT_COIN)).transfer_events([log_of(AT_COIN, COIN_TRANSFER_TOPICS_0, COIN_TRANSFER_DATA_0)]).is_empty()
+}
+
+test "ERC-1155 against OpenZeppelin" {
+    let t = erc1155(spot(AT_MANY))
+    assert said_by(t.balance_of(spot(BOB), big(3)), MANY_BALANCE_CALL, MANY_BALANCE_ANSWER) == .Some(big(6)) && said_by(t.uri(big(3)), MANY_URI_CALL, MANY_URI_ANSWER) == .Some("https://x.test/{id}.json")
+    assert said_by(t.balance_of_batch([spot(ME), spot(BOB), spot(BOB)], [big(3), big(3), big(4)]), MANY_BALANCES_CALL, MANY_BALANCES_ANSWER) == .Some([big(44), big(6), big(2)])
+    assert sends(t.safe_transfer_from(spot(ME), spot(BOB), big(3), big(5), []), AT_MANY, MANY_ONE_CALL) && sends(t.safe_batch_transfer_from(spot(ME), spot(BOB), [big(3), big(4)], [big(1), big(2)], [1]), AT_MANY, MANY_BATCH_CALL)
+    assert sends(t.set_approval_for_all(spot(BOB), true), AT_MANY, MANY_ALL_CALL)
+    let logs: Vec<Log> = [log_of(AT_MANY, MANY_ONE_TOPICS_0, MANY_ONE_DATA_0), log_of(AT_MANY, MANY_BATCH_TOPICS_0, MANY_BATCH_DATA_0), log_of(AT_MANY, MANY_ALL_TOPICS_0, MANY_ALL_DATA_0)]
+    assert t.transfer_single_events(logs) == [TransferSingle { operator: spot(ME), from_: spot(ME), to: spot(BOB), id: big(3), amount: big(5) }]
+    assert t.transfer_batch_events(logs) == [TransferBatch { operator: spot(ME), from_: spot(ME), to: spot(BOB), ids: [big(3), big(4)], amounts: [big(1), big(2)] }]
+    assert t.approval_for_all_events(logs).len() == 1
+    assert finds(t.transfer_single_search(.Some(spot(ME)), .Some(spot(ME)), .Some(spot(BOB))), MANY_ONE_TOPICS_0) && finds(t.transfer_batch_search(.Some(spot(ME)), .Some(spot(ME)), .Some(spot(BOB))), MANY_BATCH_TOPICS_0)
+    // Lists that don't pair up never leave the page.
+    assert t.balance_of_batch([spot(ME)], []).data is .None && t.safe_batch_transfer_from(spot(ME), spot(BOB), [big(1)], [], []).data is .None
+}
+
+fn id_of(signatures: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 0, 0]
+    for s in signatures { let x = selector(s); for i in 0..4u64 { out[i] = out[i] ^ x[i] } }
+    out
+}
+
+test "interface ids are their functions put together" {
+    assert id_of(["supportsInterface(bytes4)"]) == IS_ERC165.to_vec()
+    assert id_of(["balanceOf(address)", "ownerOf(uint256)", "approve(address,uint256)", "getApproved(uint256)", "setApprovalForAll(address,bool)", "isApprovedForAll(address,address)", "transferFrom(address,address,uint256)", "safeTransferFrom(address,address,uint256)", "safeTransferFrom(address,address,uint256,bytes)"]) == IS_ERC721.to_vec()
+    assert id_of(["name()", "symbol()", "tokenURI(uint256)"]) == IS_ERC721_METADATA.to_vec() && id_of(["totalSupply()", "tokenOfOwnerByIndex(address,uint256)", "tokenByIndex(uint256)"]) == IS_ERC721_ENUMERABLE.to_vec()
+    assert id_of(["balanceOf(address,uint256)", "balanceOfBatch(address[],uint256[])", "setApprovalForAll(address,bool)", "isApprovedForAll(address,address)", "safeTransferFrom(address,address,uint256,uint256,bytes)", "safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)"]) == IS_ERC1155.to_vec()
+    assert id_of(["uri(uint256)"]) == IS_ERC1155_METADATA.to_vec() && id_of(["royaltyInfo(uint256,uint256)"]) == IS_ERC2981.to_vec()
+}
+
+test "names and symbols from strangers" {
+    let t = erc20(spot(AT_HOSTILE))
+    assert said_by(t.symbol(), HOSTILE_SYMBOL_CALL, HOSTILE_SYMBOL_ANSWER) == .Some("<b>USDC") && said_by(t.decimals(), HOSTILE_DECIMALS_CALL, HOSTILE_DECIMALS_ANSWER) is .None
+    assert said_by(t.decimals(), FAR_DECIMALS_CALL, FAR_DECIMALS_ANSWER) == .Some(255) && said_by(t.name(), FAR_NAME_CALL, FAR_NAME_ANSWER) == .Some("")
+    let long: Vec<u8> = Vec.filled(30000, 'A')
+    let f = t.name().answer
+    let .Some(name) = f(encode([.Text], [of_bytes(long)])?) else { fail std.NotFound {} }
+    assert name.len() == 67 && name.ends_with("A...")
+    assert f([]) is .None && f([1]) is .None && f(encode([.Text], [of_bytes([0xff, 0xfe])])?) is .None && f(Vec.filled(32, 0xff)) is .None && f(Vec.filled(32, 0)) == .Some("")
+    assert clean_label(" \u{202e}a\u{200b}\n\tb🩸é ", 3) == "a b..." && clean_label("\u{a0}\u{3000} \u{2800}", 9).is_empty() && clean_label("🩸é", 2) == "🩸é" && clean_label("", 5).is_empty() && clean_label("ab", 0) == "..."
+}
+
+test "amounts in a token's own units" {
+    let usdc = Token { at: spot(AT_COIN), name: "USD Coin", symbol: "USDC", decimals: .Some(6) }
+    assert usdc.show(big(1500000)) == "1.5 USDC" && usdc.parse("1.5") == .Some(big(1500000)) && usdc.parse("0.0000001") is .None && usdc.show_short(big(1234567), 2) == "1.23 USDC"
+    let odd = Token { at: spot(AT_COIN), name: "", symbol: "", decimals: .None }
+    assert odd.show(big(15)) == "15 units of ${odd.at.short()}" && odd.show_short(big(15), 2) == odd.show(big(15)) && odd.parse("1") is .None
+    let far = Token { at: spot(AT_FAR), name: "", symbol: "FAR", decimals: .Some(255) }
+    assert far.show(big(1)).len() == 261 && far.show_short(big(1), 4) == "<0.0001 FAR" && far.parse("0") == .Some(big(0)) && far.parse("1") is .None
+    let cuts: Vec<(u64, u64, str)> = [(999999, 2, "0.99"), (1000000, 2, "1"), (1009999, 2, "1"), (0, 2, "0"), (9999, 2, "<0.01"), (10000, 2, "0.01"), (999999, 0, "<1"), (2999999, 0, "2"), (1, 6, "0.000001"), (1, 99, "0.000001"), (1, 5, "<0.00001"), (1, 1, "<0.1")]
+    for p in cuts { assert format_short(big(p.0), 6, p.1) == p.2 }
+}
+
+test "a short amount never says more than there is" (seed: u64) {
+    let d = dice(seed)
+    for _ in 0..20u64 {
+        let x = big(d.roll(1 << (1 + d.roll(60))))
+        let places = d.roll(12)
+        let shown = format_short(x, 9, places)
+        if shown.starts_with("<") { assert !x.is_zero(); continue }
+        let .Some(back) = parse_units(shown, 9) else { fail std.NotFound {} }
+        assert back.cmp(x) != .Greater
+        let gap = x.wrapping_sub(back).to_u64_saturating()
+        let step: u64 = 1
+        for _ in places..9u64 { step *= 10 }
+        assert gap < step
+    }
+}
+
+/// Answer everything the page asked for, by what it asked.
+fn serve(mut l: Link, pairs: Vec<(str, str)>) {
+    settle(mut l)
+    let calls = std.mem.take(mut l.calls)
+    for c in calls {
+        let body = "\"error\":{\"code\":3,\"message\":\"execution reverted\",\"data\":\"0x\"}"
+        for p in pairs { if c.params.contains("\"data\":\"${p.0}\"") { body = "\"result\":\"${p.1}\"" } }
+        let _ = take(mut l, parsed("{\"kind\":\"replies\",\"replies\":[{\"id\":${c.id},$body}]}"))
+    }
+}
+
+test "a token that leaves things out still loads" {
+    let l = Link.new(ethereum("https://a.test"))
+    let bare = erc20(spot(AT_BARE))
+    l.round += 1
+    assert l.token(bare) is .None
+    serve(mut l, [(MAKER_SYMBOL_CALL, MAKER_SYMBOL_ANSWER)])
+    l.round += 1
+    assert l.token(bare) == .Some(Token { at: bare.at, name: "", symbol: "MKR", decimals: .None })
+    // What's missing doesn't make the page look broken.
+    assert l.reads() == .Ready
+}
+
+fn word_of(yes: bool) -> str { answer_values([.Bool], [of_bool(yes)]).replace("\"", "") }
+
+/// What `Link.supports` makes of a contract's answers: about ERC-165, about 0xffffffff, and about ERC-721.
+/// An empty one is refused.
+fn support(knows: str, lies: str, says: str) -> Option<bool> {
+    let l = Link.new(ethereum("https://a.test"))
+    l.round += 1
+    if l.supports(ZERO_ADDRESS, IS_ERC721) is .Some(_) { return .None }
+    let pairs: Vec<(str, str)> = []
+    if !knows.is_empty() { pairs.push((hex(supports_interface(ZERO_ADDRESS, IS_ERC165).data ?? []), knows.clone())) }
+    if !lies.is_empty() { pairs.push((hex(supports_interface(ZERO_ADDRESS, [0xff, 0xff, 0xff, 0xff]).data ?? []), lies.clone())) }
+    if !says.is_empty() { pairs.push((PIECE_IS_721_CALL.clone(), says.clone())) }
+    serve(mut l, pairs)
+    l.round += 1
+    l.supports(ZERO_ADDRESS, IS_ERC721)
+}
+
+test "asking a contract which standards it follows" {
+    let (yes, no) = (word_of(true), word_of(false))
+    assert support(yes, no, yes) == .Some(true) && support(yes, no, no) == .Some(false)
+    // Yes to everything, no answer, nothing there, and not quite a yes.
+    assert support(yes, yes, yes) == .Some(false) && support("", "", "") == .Some(false) && support("", "", yes) == .Some(false)
+    assert support("0x", "0x", "0x") == .Some(false) && support(yes, "0x02", yes) == .Some(false)
+    assert supports_interface(ZERO_ADDRESS, [1]).data is .None
+}
+
+test "token answers and events of the wrong shape" (seed: u64) {
+    let d = dice(seed)
+    let (c, p, m) = (erc20(ZERO_ADDRESS), erc721(ZERO_ADDRESS), erc1155(ZERO_ADDRESS))
+    let names = [TRANSFER, APPROVAL, APPROVAL_FOR_ALL, TRANSFER_SINGLE, TRANSFER_BATCH]
+    for _ in 0..30u64 {
+        let data: Vec<u8> = []
+        for _ in 0..d.roll(8) { let small = d.roll(3) != 0; for i in 0..32u64 { data.push(if small { if i == 31 { (d.roll(9) * 32 % 256).to_u8() } else { 0 } } else { d.roll(256).to_u8() }) } }
+        for _ in 0..d.roll(4) { data.push(d.roll(256).to_u8()) }
+        let (title, scale, list, yes, who) = (c.name().answer, c.decimals().answer, m.balance_of_batch([], []).answer, supports_interface(ZERO_ADDRESS, IS_ERC165).answer, p.owner_of(big(1)).answer)
+        let _ = (title(data.clone()), scale(data.clone()), list(data.clone()), yes(data.clone()), who(data.clone()))
+        let topics: Vec<Vec<u8>> = [topic(names[d.roll(names.len())])]
+        for _ in 0..d.roll(5) { topics.push(Vec.filled(if d.roll(6) == 0 { d.roll(70) } else { 32 }, if d.roll(2) == 0 { 0 } else { d.roll(256).to_u8() })) }
+        if d.roll(9) == 0 { topics = [] }
+        let logs: Vec<Log> = [Log { address: ZERO_ADDRESS, topics, data }]
+        let _ = (c.transfer_events(logs), c.approval_events(logs), p.transfer_events(logs), p.approval_events(logs), p.approval_for_all_events(logs))
+        for b in m.transfer_batch_events(logs) { assert b.ids.len() == b.amounts.len() }
+        let _ = m.transfer_single_events(logs)
+    }
+}

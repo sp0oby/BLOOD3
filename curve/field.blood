@@ -1,0 +1,221 @@
+namespace blood3.curve
+
+// Numbers modulo p = 2^256 - 0x1000003d1, as four 64-bit limbs, lowest first.
+// A limb array may hold anything below 2^256. `settle` brings it below p, and is only needed before comparing or
+// writing it out. Nothing in this file branches on a value or uses one as an index.
+
+@derive(Copy)
+priv struct Limbs { priv v: [u64; 4] }
+
+/// 2^256 - p. Whatever overflows 256 bits comes back multiplied by this.
+priv const FOLD: u64 = 0x1000003d1
+priv const ZERO: Limbs = Limbs { v: [0, 0, 0, 0] }
+priv const ONE: Limbs = Limbs { v: [1, 0, 0, 0] }
+
+/// `a + b + carry`, and the new carry. It compiles to an add-with-carry, not to a comparison.
+@inline(always)
+priv fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) { std.crypto.ct_add_carry_u64(a, b, carry) }
+
+/// `a - b - borrow`, and the new borrow.
+@inline(always)
+priv fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+    let (low, out) = std.u64.borrowing_sub(a, b, borrow != 0)
+    let (bit, _) = std.u64.carrying_add(0u64, 0u64, out);
+    (low, bit)
+}
+
+/// `a` where `mask` is all ones, `b` where it is zero.
+@inline(always)
+priv fn choose(mask: u64, a: Limbs, b: Limbs) -> Limbs {
+    Limbs { v: [std.crypto.ct_pick_u64(mask, a.v[0], b.v[0]), std.crypto.ct_pick_u64(mask, a.v[1], b.v[1]), std.crypto.ct_pick_u64(mask, a.v[2], b.v[2]), std.crypto.ct_pick_u64(mask, a.v[3], b.v[3])] }
+}
+
+@inline(always)
+priv fn wipe(mut a: Limbs) { std.mem.volatile_zero_slice(mut a.v) }
+
+/// 1 when every limb is zero, otherwise 0.
+@inline(always)
+priv fn none_set(a: Limbs) -> u64 { std.crypto.ct_is_zero_u64(a.v[0] | a.v[1] | a.v[2] | a.v[3]) }
+
+/// Adds one 64-bit number, and gives the carry out of the top.
+@inline(always)
+priv fn bump(a: Limbs, by: u64) -> (Limbs, u64) {
+    let (r0, c) = adc(a.v[0], by, 0)
+    let (r1, c) = adc(a.v[1], 0, c)
+    let (r2, c) = adc(a.v[2], 0, c)
+    let (r3, c) = adc(a.v[3], 0, c);
+    (Limbs { v: [r0, r1, r2, r3] }, c)
+}
+
+@inline(always)
+priv fn drop_by(a: Limbs, by: u64) -> (Limbs, u64) {
+    let (r0, c) = sbb(a.v[0], by, 0)
+    let (r1, c) = sbb(a.v[1], 0, c)
+    let (r2, c) = sbb(a.v[2], 0, c)
+    let (r3, c) = sbb(a.v[3], 0, c);
+    (Limbs { v: [r0, r1, r2, r3] }, c)
+}
+
+@inline(always)
+priv fn plus(a: Limbs, b: Limbs) -> (Limbs, u64) {
+    let (r0, c) = adc(a.v[0], b.v[0], 0)
+    let (r1, c) = adc(a.v[1], b.v[1], c)
+    let (r2, c) = adc(a.v[2], b.v[2], c)
+    let (r3, c) = adc(a.v[3], b.v[3], c);
+    (Limbs { v: [r0, r1, r2, r3] }, c)
+}
+
+@inline(always)
+priv fn minus(a: Limbs, b: Limbs) -> (Limbs, u64) {
+    let (r0, c) = sbb(a.v[0], b.v[0], 0)
+    let (r1, c) = sbb(a.v[1], b.v[1], c)
+    let (r2, c) = sbb(a.v[2], b.v[2], c)
+    let (r3, c) = sbb(a.v[3], b.v[3], c);
+    (Limbs { v: [r0, r1, r2, r3] }, c)
+}
+
+/// The fold can itself overflow once. What is left then is tiny, so the second one can't.
+@inline(always)
+priv fn fe_add(a: Limbs, b: Limbs) -> Limbs {
+    let (sum, c) = plus(a, b)
+    let (sum, c) = bump(sum, std.crypto.ct_mask_u64(c) & FOLD)
+    bump(sum, std.crypto.ct_mask_u64(c) & FOLD).0
+}
+
+@inline(always)
+priv fn fe_sub(a: Limbs, b: Limbs) -> Limbs {
+    let (left, c) = minus(a, b)
+    let (left, c) = drop_by(left, std.crypto.ct_mask_u64(c) & FOLD)
+    drop_by(left, std.crypto.ct_mask_u64(c) & FOLD).0
+}
+
+/// `s + a * b`, one row of a long multiplication.
+@inline(always) @overflow(wrap)
+priv fn row(s0: u64, s1: u64, s2: u64, s3: u64, a: u64, b: Limbs) -> (u64, u64, u64, u64, u64) {
+    let p0 = a.mul_wide(b.v[0]); let p1 = a.mul_wide(b.v[1]); let p2 = a.mul_wide(b.v[2]); let p3 = a.mul_wide(b.v[3])
+    let (r0, c) = adc(s0, p0.lo, 0)
+    let (r1, c) = adc(s1, p1.lo, c)
+    let (r2, c) = adc(s2, p2.lo, c)
+    let (r3, c) = adc(s3, p3.lo, c)
+    let r4 = p3.hi + c
+    let (r1, c) = adc(r1, p0.hi, 0)
+    let (r2, c) = adc(r2, p1.hi, c)
+    let (r3, c) = adc(r3, p2.hi, c);
+    (r0, r1, r2, r3, r4 + c)
+}
+
+/// The 512-bit product, as a low half and a high half.
+@inline(always)
+priv fn product(a: Limbs, b: Limbs) -> (Limbs, Limbs) {
+    let (r0, r1, r2, r3, r4) = row(0, 0, 0, 0, a.v[0], b)
+    let (r1, r2, r3, r4, r5) = row(r1, r2, r3, r4, a.v[1], b)
+    let (r2, r3, r4, r5, r6) = row(r2, r3, r4, r5, a.v[2], b)
+    let (r3, r4, r5, r6, r7) = row(r3, r4, r5, r6, a.v[3], b);
+    (Limbs { v: [r0, r1, r2, r3] }, Limbs { v: [r4, r5, r6, r7] })
+}
+
+/// `low + top * 2^256`, for a small `top`, back to 256 bits.
+@inline(always)
+priv fn fold_top(low: Limbs, top: u64) -> Limbs {
+    let w = top.mul_wide(FOLD)
+    let (r0, c) = adc(low.v[0], w.lo, 0)
+    let (r1, c) = adc(low.v[1], w.hi, c)
+    let (r2, c) = adc(low.v[2], 0, c)
+    let (r3, c) = adc(low.v[3], 0, c)
+    bump(Limbs { v: [r0, r1, r2, r3] }, std.crypto.ct_mask_u64(c) & FOLD).0
+}
+
+@inline(always)
+priv fn reduce(low: Limbs, high: Limbs) -> Limbs {
+    let (r0, r1, r2, r3, top) = row(low.v[0], low.v[1], low.v[2], low.v[3], FOLD, high)
+    fold_top(Limbs { v: [r0, r1, r2, r3] }, top)
+}
+
+@inline(always)
+priv fn fe_mul(a: Limbs, b: Limbs) -> Limbs { let (low, high) = product(a, b); reduce(low, high) }
+
+@inline(always)
+priv fn fe_sq(a: Limbs) -> Limbs { fe_mul(a, a) }
+
+/// Times 21, which is 3b for this curve.
+@inline(always)
+priv fn fe_mul21(a: Limbs) -> Limbs {
+    let (r0, r1, r2, r3, top) = row(0, 0, 0, 0, 21, a)
+    fold_top(Limbs { v: [r0, r1, r2, r3] }, top)
+}
+
+/// The one form below p. 2^256 is less than 2p, so taking p off once is enough.
+@inline(always)
+priv fn settle(a: Limbs) -> Limbs {
+    let (less, c) = bump(a, FOLD)
+    choose(std.crypto.ct_mask_u64(c), less, a)
+}
+
+/// 1 when they are the same number, otherwise 0.
+priv fn fe_same(a: Limbs, b: Limbs) -> u64 { none_set(settle(fe_sub(a, b))) }
+
+priv fn fe_sqn(a: Limbs, times: u64) -> Limbs {
+    let r = a
+    for _ in 0..times { r = fe_sq(r) }
+    r
+}
+
+/// The start that 1/x and the square root share: x^(2^223 - 1), x^(2^22 - 1) and x^3.
+/// The chain is the one in Bitcoin Core's libsecp256k1. Its steps don't depend on x.
+priv struct Climb { priv x223: Limbs, priv x22: Limbs, priv x2: Limbs }
+
+priv fn climb(x: Limbs, mut out: Climb) {
+    out.x2 = fe_mul(fe_sq(x), x)
+    let x3 = fe_mul(fe_sq(out.x2), x)
+    let t = fe_mul(fe_sqn(x3, 3), x3)
+    t = fe_mul(fe_sqn(t, 3), x3)
+    let x11 = fe_mul(fe_sqn(t, 2), out.x2)
+    out.x22 = fe_mul(fe_sqn(x11, 11), x11)
+    let x44 = fe_mul(fe_sqn(out.x22, 22), out.x22)
+    let x88 = fe_mul(fe_sqn(x44, 44), x44)
+    t = fe_mul(fe_sqn(x88, 88), x88)
+    t = fe_mul(fe_sqn(t, 44), x44)
+    out.x223 = fe_mul(fe_sqn(t, 3), x3)
+    wipe(mut x3); wipe(mut t); wipe(mut x11); wipe(mut x44); wipe(mut x88)
+}
+
+priv fn wipe_climb(mut c: Climb) { wipe(mut c.x223); wipe(mut c.x22); wipe(mut c.x2) }
+
+/// 1/x, as x^(p - 2). Zero gives zero.
+priv fn fe_inverse(x: Limbs) -> Limbs {
+    let c = Climb { x223: ZERO, x22: ZERO, x2: ZERO }
+    climb(x, mut c)
+    let t = fe_mul(fe_sqn(c.x223, 23), c.x22)
+    t = fe_mul(fe_sqn(t, 5), x)
+    t = fe_mul(fe_sqn(t, 3), c.x2)
+    let out = fe_mul(fe_sqn(t, 2), x)
+    wipe(mut t)
+    wipe_climb(mut c)
+    out
+}
+
+/// The square root, as x^((p + 1) / 4). `None` if x has none. For public numbers only.
+priv fn fe_root(x: Limbs) -> Option<Limbs> {
+    let c = Climb { x223: ZERO, x22: ZERO, x2: ZERO }
+    climb(x, mut c)
+    let t = fe_mul(fe_sqn(c.x223, 23), c.x22)
+    t = fe_mul(fe_sqn(t, 6), c.x2)
+    let root = fe_sqn(t, 2)
+    if fe_same(fe_sq(root), x) == 1 { .Some(root) } else { .None }
+}
+
+/// 32 bytes, highest first.
+priv fn read32(bytes: [u8]) -> Limbs requires bytes.len == 32 {
+    Limbs { v: [std.bytes.load_u64_be(bytes, 24), std.bytes.load_u64_be(bytes, 16), std.bytes.load_u64_be(bytes, 8), std.bytes.load_u64_be(bytes, 0)] }
+}
+
+priv fn write32(a: Limbs, mut out: [u8]) requires out.len == 32 {
+    std.bytes.store_u64_be_slice(mut out, 0, a.v[3])
+    std.bytes.store_u64_be_slice(mut out, 8, a.v[2])
+    std.bytes.store_u64_be_slice(mut out, 16, a.v[1])
+    std.bytes.store_u64_be_slice(mut out, 24, a.v[0])
+}
+
+/// 1 when a < b, otherwise 0.
+@inline(always)
+priv fn below(a: Limbs, b: Limbs) -> u64 { minus(a, b).1 }

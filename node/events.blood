@@ -1,0 +1,146 @@
+namespace blood3.node
+
+// Past events, and keeping up with new ones.
+
+struct Entry { log: blood3.Log, block: u64, index: u64, tx: str }
+
+/// Check that an event is one that was asked for. An RPC that sends others can't be trusted to have sent them all.
+fn entry_in<T>(x: std.json.Value, search: blood3.Search<T>, from: u64, to: u64) -> Option<Entry> {
+    let (.Some(log), .Some(block), .Some(index), .Some(tx)) = (blood3.log_from(x), count_at(x, "blockNumber"), count_at(x, "logIndex"), hash_in(x, "transactionHash")) else { return .None }
+    if log.address != search.at || block < from || block > to || log.topics.len() < search.topics.len() { return .None }
+    for i in 0..search.topics.len() { if search.topics[i] is .Some(t) { if log.topics[i] != t { return .None } } }
+    let gone = x.get_view("removed")
+    if gone is .Some(r) { if r.as_bool() == .Some(true) { return .None } }
+    .Some(Entry { log, block, index, tx })
+}
+
+fn entries_in<T>(v: std.json.Value, search: blood3.Search<T>, from: u64, to: u64) -> Vec<Entry> fails { Trouble } {
+    if !v.is_array() { fail .Odd { what: "expected a list of events" } }
+    let out: Vec<Entry> = []
+    for i in 0..v.len() {
+        let one = v.at_view(i)
+        if one is .Some(x) { out.push(need(entry_in(x, search, from, to), "events nobody asked for")?) }
+    }
+    out.sort_by { a, b => if a.block == b.block { a.index.cmp(b.index) } else { a.block.cmp(b.block) } }
+    for i in 1..std.num.max(out.len(), 1) { if out[i].block == out[i - 1].block && out[i].index == out[i - 1].index { fail .Odd { what: "the same event twice" } } }
+    out
+}
+
+/// Every matching event in these blocks. It asks for less at a time when the RPC refuses, runs out of time
+/// or sends too much, and remembers what works.
+fn Node.search<T>(mut n: Node, search: blood3.Search<T>, first: u64, last: u64) -> Vec<blood3.Found<T>> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let out: Vec<blood3.Found<T>> = []
+    for t in search.topics { if t is .Some(b) { if b.len() != 32 { return out } } }
+    let from = first
+    let slow: u64 = 0
+    while from <= last {
+        let to = std.num.min(last, from + std.num.max(n.width, 1) - 1)
+        let tried = to - from + 1
+        let why: Trouble = .NotYet
+        let params = "[{${search.fields()},\"fromBlock\":\"${number(from)}\",\"toBlock\":\"${number(to)}\"}]"
+        let got: Option<std.json.Value> = try { .Some(value_of(n.ask([want("eth_getLogs", params)], true)?[0])?) } catch { e => { why = e; .None } }
+        let .Some(v) = got else {
+            if why is .Unreachable { slow: s, .. } { slow += 1; if !s || slow > 3 { fail why } }
+            let missing = if why is .Denied { code, .. } { code == -32601 } else { false }
+            if tried == 1 || missing || why is .WrongChain { .. } { fail why }
+            n.widest = tried - 1
+            n.width = std.num.max(1, tried / 4)
+            continue
+        }
+        slow = 0
+        let read = search.read
+        for e in entries_in(v, search, from, to)? {
+            let log = e.log.clone()
+            let event = read(move log) ?? fail .WrongContract
+            out.push(blood3.Found { event, block: e.block, tx: e.tx.clone() })
+        }
+        n.width = std.num.min(n.widest, std.num.min(n.width, 1 << 40) * 2)
+        from = to + 1
+    }
+    out
+}
+
+/// Past events, oldest first, up to the newest block or `to`. All of them are kept in memory: for a very busy
+/// contract, use a `Watch`, which takes them a stretch at a time.
+/// The newest few blocks can still change. Stop a dozen short of the newest when that matters.
+pub fn Node.past<T>(mut n: Node, search: blood3.Search<T>, since: blood3.Since, to: Option<u64> = .None) -> Vec<blood3.Found<T>> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let head = n.block_number()?
+    let last = std.num.min(to ?? head, head)
+    let first = match since { .Block { n: b } => b, .Last { blocks } => minus(head, blocks) }
+    if first > last { return [] }
+    n.search(search, first, last)?
+}
+
+/// A position in the chain. Save `text()` after you've dealt with what it gave you, and read it back with
+/// `Watch.parse`. If the program stops in between, you get the same things again rather than miss them.
+@derive(Eq, Show)
+pub struct Watch {
+    /// The next block to look at.
+    next: u64,
+    /// How many blocks have to be on top of one before it counts. Twelve is plenty on most chains. Zero means
+    /// right away, and then something you've seen can still be undone.
+    confirmations: u64 = 12,
+    /// The most blocks to take in one go.
+    stretch: u64 = 2_000,
+    /// The hash of the last block looked at, so a deeper change is noticed.
+    seen: str = "",
+}
+
+pub fn Watch.text(w: Watch) -> str { "${w.next} ${w.confirmations} ${w.stretch} ${w.seen}" }
+
+pub fn Watch.parse(s: str) -> Option<Watch> {
+    let parts = s.trim().split(" ")
+    if parts.len() != 4 && parts.len() != 3 { return .None }
+    let numbers: Vec<u64> = []
+    for i in 0..3u64 { let x: Option<u64> = try std.num.parse_u64(parts[i]); if x is .Some(v) { numbers.push(std.num.min(v, 1 << 48)) } else { return .None } }
+    let seen = if parts.len() == 4 { parts[3].clone() } else { "" }
+    if !seen.is_empty() && !is_hash(seen) { return .None }
+    .Some(Watch { next: numbers[0], confirmations: numbers[1], stretch: numbers[2], seen })
+}
+
+/// Go back to `block` and look again from there, after `Trouble.Reorganised`.
+pub fn Watch.rewind(mut w: Watch, block: u64) { w.next = block; w.seen = "" }
+
+/// The last block of the next stretch, or `None` if there's nothing new that's deep enough.
+fn Node.reach(mut n: Node, w: Watch, most: u64) -> Option<u64> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let head = n.block_number()?
+    if head < w.confirmations || head - w.confirmations < w.next { return .None }
+    .Some(std.num.min(head - w.confirmations, w.next + std.num.clamp(most, 1, 1 << 40) - 1))
+}
+
+/// New events since last time, oldest first, and moves the position past them. Empty when there's nothing
+/// new. It doesn't wait: call it again in a while. When it fails the position hasn't moved.
+pub fn Node.new_events<T>(mut n: Node, mut w: Watch, search: blood3.Search<T>) -> Vec<blood3.Found<T>> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let .Some(to) = n.reach(w, w.stretch)? else { return [] }
+    if !w.seen.is_empty() && w.next > 0 {
+        let .Some(before) = n.block(w.next - 1)? else { return [] }
+        if before.hash != w.seen { fail .Reorganised { block: w.next } }
+    }
+    let .Some(end) = n.block(to)? else { return [] }
+    let out = n.search(search, w.next, to)?
+    w.next = to + 1
+    w.seen = end.hash.clone()
+    out
+}
+
+/// New blocks since last time, in order and with none missing. Otherwise like `new_events`.
+pub fn Node.new_blocks(mut n: Node, mut w: Watch) -> Vec<Block> needs { Wire, std.sys.Clock } fails { Trouble } {
+    let .Some(to) = n.reach(w, std.num.min(w.stretch, n.settings.batch))? else { return [] }
+    let wants: Vec<Want> = []
+    for i in w.next..to + 1 { wants.push(want("eth_getBlockByNumber", "[\"${number(i)}\",false]")) }
+    let out: Vec<Block> = []
+    let seen = w.seen.clone()
+    for s in n.ask_many(wants)? {
+        let v = value_of(s)?
+        // The RPC that answered is a little behind the one that counted.
+        if v.is_null() { break }
+        let b = block_in(v)?
+        if b.number != w.next + out.len() { fail .Odd { what: "it sent another block" } }
+        if !seen.is_empty() && b.parent != seen { fail .Reorganised { block: b.number } }
+        seen = b.hash.clone()
+        out.push(b)
+    }
+    w.next += out.len()
+    w.seen = seen
+    out
+}

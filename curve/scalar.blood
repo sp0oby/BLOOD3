@@ -1,0 +1,86 @@
+namespace blood3.curve
+
+// Numbers modulo n, the number of points on the curve. Secret keys and nonces are these.
+// They are always below n. Multiplying goes through Montgomery form, where x is stored as x * 2^256 mod n.
+
+priv const P: Limbs = Limbs { v: [0xfffffffefffffc2f, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff] }
+priv const N: Limbs = Limbs { v: [0xbfd25e8cd0364141, 0xbaaedce6af48a03b, 0xfffffffffffffffe, 0xffffffffffffffff] }
+priv const HALF_N: Limbs = Limbs { v: [0xdfe92f46681b20a0, 0x5d576e7357a4501d, 0xffffffffffffffff, 0x7fffffffffffffff] }
+/// 2^512 mod n, which turns a number into Montgomery form.
+priv const N_RR: Limbs = Limbs { v: [0x896cf21467d7d140, 0x741496c20e7cf878, 0xe697f5e45bcd07c6, 0x9d671cd581c69bc5] }
+/// -1/n mod 2^64
+priv const N_DASH: u64 = 0x4b0dff665588b13f
+
+/// Once n off, if it is n or more. Good for anything below 2^256.
+@inline(always)
+priv fn sc_settle(a: Limbs) -> Limbs {
+    let (less, under) = minus(a, N)
+    choose(std.crypto.ct_mask_u64(under), a, less)
+}
+
+@inline(always)
+priv fn sc_add(a: Limbs, b: Limbs) -> Limbs {
+    let (sum, c) = plus(a, b)
+    let (less, under) = minus(sum, N)
+    // Keep the sum only if it didn't overflow and was below n.
+    choose(std.crypto.ct_mask_u64(under & (c ^ 1)), sum, less)
+}
+
+@inline(always)
+priv fn sc_sub(a: Limbs, b: Limbs) -> Limbs {
+    let (left, under) = minus(a, b)
+    let (more, _) = plus(left, N)
+    choose(std.crypto.ct_mask_u64(under), more, left)
+}
+
+/// One step of Montgomery reduction: (s + top * 2^256 + m * n) / 2^64, with m chosen so it divides.
+@inline(always) @overflow(wrap)
+priv fn step(s: Limbs, top: u64) -> (Limbs, u64) {
+    let (_, r1, r2, r3, r4) = row(s.v[0], s.v[1], s.v[2], s.v[3], s.v[0] * N_DASH, N)
+    let (r4, c) = adc(r4, top, 0);
+    (Limbs { v: [r1, r2, r3, r4] }, c)
+}
+
+/// a * b / 2^256 mod n
+priv fn mont(a: Limbs, b: Limbs) -> Limbs {
+    let (low, high) = product(a, b)
+    let (s, c0) = step(low, high.v[0])
+    let (s, c1) = step(s, high.v[1])
+    let (s, c2) = step(s, high.v[2])
+    let (s, c3) = step(s, high.v[3])
+    // The carries left over belong one limb higher than where each step put its result.
+    let (r1, k) = adc(s.v[1], c0, 0)
+    let (r2, k) = adc(s.v[2], c1, k)
+    let (r3, k) = adc(s.v[3], c2, k)
+    let (top, _) = adc(c3, 0, k)
+    let sum = Limbs { v: [s.v[0], r1, r2, r3] }
+    let (less, under) = minus(sum, N)
+    choose(std.crypto.ct_mask_u64(under & (top ^ 1)), sum, less)
+}
+
+priv fn sc_mul(a: Limbs, b: Limbs) -> Limbs { mont(mont(a, N_RR), b) }
+
+/// 1/a mod n, as a^(n - 2). The pattern of steps comes from n, which everyone knows. Zero gives zero.
+priv fn sc_inverse(a: Limbs) -> Limbs {
+    let powers: [Limbs; 16] = [ZERO; 16]
+    powers[0] = mont(ONE, N_RR)
+    powers[1] = mont(a, N_RR)
+    for i in 2..16u64 { powers[i] = mont(powers[i - 1], powers[1]) }
+    let e = Limbs { v: [N.v[0] - 2, N.v[1], N.v[2], N.v[3]] }
+    let r = powers[0]
+    for i in 0..64u64 {
+        for _ in 0..4u64 { r = mont(r, r) }
+        r = mont(r, powers[nibble(e, 63 - i)])
+    }
+    let out = mont(r, ONE)
+    wipe(mut r)
+    for i in 0..16u64 { wipe(mut powers[i]) }
+    out
+}
+
+/// The `at`th group of four bits, counting from the lowest.
+@inline(always)
+priv fn nibble(a: Limbs, at: u64) -> u64 { (a.v[at / 16] >> (at % 16 * 4)) & 15 }
+
+@inline(always)
+priv fn bit_at(a: Limbs, at: u64) -> u64 { (a.v[at / 64] >> (at % 64)) & 1 }

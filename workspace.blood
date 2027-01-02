@@ -1,8 +1,7 @@
 Workspace {
-    members: ["lib", "kit", "binder", "zoo", "examples/*"]
+    members: ["lib", "kit", "connect", "curve", "signer", "node", "binder", "zoo", "examples/*"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] },
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] },
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] },
     ]
     toolchain: "0.0.30"

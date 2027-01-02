@@ -1,0 +1,195 @@
+namespace blood3.connect
+
+// A page with the button on it, and a wallet and chain that answer however the test says.
+
+const ME: str = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+
+/// A page whose wallet says what it's told to. An empty answer is silence.
+struct Porch { wallet: Connect, says: str = "[\"0x70997970c51812dc3a010c7d01b50e0d17dc79c8\"]", chain: str = "\"0x1\"", mine: u64 = 0 }
+
+impl blood3.Page for Porch {
+    fn view(mut p: Porch, mut link: blood3.Link) -> html.Html {
+        link.pretend_wallet("Test wallet")
+        let button = p.wallet.view(mut link)
+        html"<main>$button<p>mine ${p.mine}, why ${p.wallet.why(link)}</p></main>"
+    }
+    fn on(mut p: Porch, mut link: blood3.Link, event: blood3.Event) {
+        if p.wallet.on(mut link, event) { return }
+        match event.name { "says" => p.says = event.value.clone(), "chain" => p.chain = event.value.clone(), _ => p.mine += 1 }
+    }
+    fn pretend(mut p: Porch, _link: blood3.Link, call: blood3.Call) -> Option<str> {
+        match call.method {
+            "eth_requestAccounts" => if p.says.is_empty() { .None } else { .Some(p.says.clone()) },
+            "eth_chainId" => .Some(p.chain.clone()),
+            "wallet_switchEthereumChain" => { p.chain = if call.params.contains("0x2105") { "\"0x2105\"" } else { "\"0x1\"" }; .Some("null") },
+            "eth_getBalance" => .Some("\"0x1bc16d674ec80001\""),
+            "personal_sign" => .Some("\"0x1234\""),
+            _ => .None,
+        }
+    }
+}
+
+fn mainnet() -> blood3.Chain { blood3.ethereum("https://a.test") }
+fn base() -> blood3.Chain { blood3.Chain { id: 8453, name: "Base", rpc: "https://b.test", explorer: "https://basescan.org" } }
+fn porch(move c: Connect) -> blood3.Stage<Porch> { blood3.stage(Porch { wallet: move c }, mainnet()) }
+
+test "connect, look, leave" {
+    let s = porch(Connect { balance: true })
+    assert s.html().contains(">Connect wallet</button>") && !s.html().contains(" open ") && !s.html().contains("data-key")
+    // The browser opens the dialog after this drawing, so it can't be marked yet.
+    s.press("b3-open")
+    assert !s.html().contains(" open>") && s.html().contains("data-key=\"Escape\"")
+    s.press("b3-stay")
+    assert s.html().contains(" open>") && s.html().contains("Test wallet")
+    s.press("b3-wallet", "pretend")
+    assert s.html().contains(">Connecting</button>") && s.html().contains("Approve it in <bdi>Test wallet</bdi>") && s.html().contains("<b>Waiting</b>") && s.html().contains(">Cancel</button>")
+    s.wait()
+    // It closes by itself, as a new dialog.
+    assert s.html().contains("b3-dialog-1") && !s.html().contains(" open>") && s.html().contains(">0x7099...79C8</button>") && s.html().contains("Connected as 0x7099...79C8.")
+    assert s.html().contains(ME) && s.html().contains("2 ETH") && s.html().contains("https://etherscan.io/address/$ME")
+    s.press("b3-open")
+    // The button that closes the dialog has to outlive the press.
+    s.press("b3-leave")
+    assert s.html().contains(" open>") && s.html().contains("command='close'") && s.html().contains(">Disconnect</button>")
+    assert s.html().contains(">Connect wallet</button>") && s.html().contains(" open>")
+    s.press("other")
+    assert !s.html().contains(" open>") && s.html().contains("mine 1") && !s.html().contains("Disconnect")
+}
+
+test "the way back while a wallet is open" {
+    let s = porch(Connect { inline: true })
+    s.press("says", "")
+    s.press("b3-wallet", "pretend")
+    assert s.html().contains(">Cancel</button>")
+    s.press("b3-cancel")
+    assert !s.html().contains("Waiting") && s.html().contains("aria-disabled=\"true\">Cancelled</button>") || s.html().contains("aria-disabled='true'>Cancelled</button>")
+    s.press("b3-wallet", "pretend")
+    assert s.html().contains(">Cancel</button>")
+}
+
+test "a locked wallet shares nothing" {
+    let s = porch(Connect { inline: true })
+    s.press("says", "[]")
+    s.press("b3-wallet", "pretend")
+    s.wait()
+    assert s.html().contains("didn't share an account. Unlock it, then try again.") || s.html().contains("didn&#39;t share an account. Unlock it, then try again.")
+}
+
+test "moving between networks" {
+    let s = porch(Connect { inline: true, chains: [mainnet(), base()] })
+    s.press("chain", "\"0x89\"")
+    s.press("b3-wallet", "pretend")
+    s.wait()
+    assert s.html().contains("Switch to Ethereum") && s.html().contains("This page needs Ethereum.")
+    s.press("b3-chain", "1")
+    assert s.html().contains("Confirm the switch in your wallet.")
+    s.wait()
+    assert !s.html().contains("Switch to") && s.html().contains("<b>Connected</b>")
+    s.press("b3-chain", "8453")
+    assert s.html().contains("Switch to Base")
+    s.wait()
+    assert !s.html().contains("Switch to") && s.html().contains("https://basescan.org/address/")
+    // A network the page never offered.
+    s.press("b3-chain", "137")
+    s.press("b3-chain", "é")
+    assert s.html().contains("https://basescan.org/address/")
+}
+
+test "a wrong network shows on the button" {
+    let s = porch(Connect { })
+    s.press("chain", "\"0x89\"")
+    s.press("b3-open")
+    s.press("b3-wallet", "pretend")
+    s.wait()
+    assert s.html().contains(">Wrong network</button>") && s.html().contains("Your wallet is on another network.")
+}
+
+test "signing in" {
+    let s = porch(Connect { inline: true, sign_in: .Some(blood3.SignIn { nonce: "replace1with2yours" }) })
+    s.press("b3-wallet", "pretend")
+    s.wait()
+    s.press("b3-sign")
+    assert s.html().contains("Confirm in your wallet.") && s.html().contains("<b>Waiting</b>")
+    s.wait()
+    assert s.html().contains("<b>Signed</b>")
+}
+
+test "other people's events are left alone" {
+    let link = blood3.Link.new(mainnet())
+    let c = Connect { }
+    for name in ["buy", "b3", "", "é", "open"] { assert !c.on(mut link, blood3.Event { name: name.clone(), value: "" }) }
+    for name in ["b3-", "b3-open", "b3-leave", "b3-chain", "b3-sign", "b3-new", "b3-wallet", "b3-app"] { assert c.on(mut link, blood3.Event { name: name.clone(), value: "é\u{202e}" }) }
+}
+
+test "pressing anything in any order" (seed: u64) {
+    let s = porch(Connect { inline: seed % 2 == 0, balance: true, names: .Some(mainnet()), chains: [base()], sign_in: .Some(blood3.SignIn { nonce: "short" }) })
+    let n = seed
+    for _ in 0..40u64 {
+        n = (n ^ (n >> 12)) % 1000000007 * 48271 + 11
+        match n % 14 {
+            0 => s.press("b3-open"), 1 => s.press("b3-shut"), 2 => s.press("b3-edge"), 3 => s.press("b3-wallet", "pretend"), 4 => s.press("b3-wallet", "nobody"), 5 => s.press("b3-phone"),
+            6 => s.press("b3-new"), 7 => s.press("b3-cancel"), 8 => s.press("b3-leave"), 9 => s.press("b3-chain", "8453"), 10 => s.press("b3-sign"), 11 => s.press("says", "[\"0xé\",null]"), 12 => s.press("chain", "\"zz\""), _ => s.wait(),
+        }
+        assert s.html().contains("b3-title")
+    }
+}
+
+fn named(id: str, name: str) -> blood3.Wallet { blood3.Wallet { id: id.clone(), name: name.clone(), icon: "" } }
+
+test "names from wallets are cut down to something readable" {
+    assert title_of(named("a", "  Har\n bor  ")) == "Har bor"
+    assert title_of(named("a", "\u{202e}ksaM\u{202c}\u{2066}\u{200b}")) == "ksaM"
+    assert title_of(named("a", "\u{200b}\u{feff} ")) == "Unnamed wallet"
+    let long = ""
+    for _ in 0..50000u64 { long.push("é") }
+    assert title_of(named("a", long)).len() == 28 * 2 + 3
+    let marks = "Z"
+    for _ in 0..500u64 { marks.push("\u{301}") }
+    assert title_of(named("a", marks)).len() == 5
+}
+
+test "a wallet without a picture gets its first letter" {
+    assert initial("Harbor") == "H" && initial("(7up)") == "7" && initial("Éclair") == "É" && initial("<img>") == "i" && initial("\u{301}!") == "" && initial("🩸") == ""
+    let s = porch(Connect { inline: true })
+    assert s.html().contains(">T</i>")
+}
+
+test "wallets that could be mistaken show their id" {
+    let all: Vec<blood3.Wallet> = [named("a", "Harbor"), named("b", " har-bor"), named("c", "Quarry"), named("d", "H\u{430}rbor")]
+    assert needs_id(named("e", "\u{202e}ksaM"), all) && needs_id(named("f", "\u{200b}"), all)
+    assert needs_id(all[0], all) && needs_id(all[1], all) && !needs_id(all[2], all) && needs_id(all[3], all)
+}
+
+test "any text at all" (seed: u64) {
+    let raw = ""
+    let n = seed
+    for i in 0..60u64 {
+        n = (n ^ (n >> 9)) % 1000000007 * 48271 + i
+        let c = (n % 0x110000).to_u32()
+        if std.text.Char.check(c) is .Some(one) { raw.push_char(one) }
+    }
+    let out = tame(raw, 28)
+    assert out.len() <= 28 * 12 + 3
+    let _ = bones(out)
+}
+
+test "small amounts and times" {
+    assert brief(uint.U256.ZERO) == "0" && brief(uint.U256.from_u64(1)) == "less than 0.0001"
+    assert brief(blood3.parse_ether("1.23456789") ?? uint.U256.ZERO) == "1.2345" && brief(blood3.parse_ether("20.10") ?? uint.U256.ZERO) == "20.1" && brief(uint.U256.MAX).len() > 50
+    assert code_ends("wc:ab@2?expiryTimestamp=1798826700&relay-protocol=irn") == 1798826700 && code_ends("wc:") == 0 && code_ends("expiryTimestamp=99999999999999999999999") == 0
+    assert left(300) == "5 minutes" && left(60) == "a minute" && left(0) == "a few seconds"
+}
+
+test "text stays readable whatever the colors" (seed: u64) {
+    let h = std.crypto.sha256(std.bytes.of_str("$seed"))
+    let p = paint(Look { ink: "#${std.enc.hex_str(h[0..3])}", paper: "#${std.enc.hex_str(h[3..6])}", accent: "#${std.enc.hex_str(h[6..9])}" })
+    assert contrast(p.ink, p.paper) >= 4.5 && contrast(p.quiet, p.paper) >= 4.5 && contrast(p.on_accent, p.accent) >= 4.5 && contrast(p.ring, p.paper) >= 3.0
+}
+
+test "the presets, and settings that make no sense" {
+    for l in [light(), dark()] { let p = paint(l); assert p.ink == l.ink && contrast(p.ink, p.paper) > 12.0 }
+    let odd = css(Look { ink: "é", paper: "red; } body { display: none", accent: "#12", corners: 999999, border: 999999, gap: 0, width: 0, font: "x; } * { display: none" })
+    assert !odd.contains("body {") && !odd.contains("é") && !odd.contains("999999") && odd.contains("font-family: inherit")
+    assert color_or("#AbC", "#000000") == "#aabbcc"
+    for l in [css(light()), css(dark())] { assert !l.contains("gradient") && !l.contains("blur") && !l.contains("999px") && !l.contains("uppercase") }
+}
